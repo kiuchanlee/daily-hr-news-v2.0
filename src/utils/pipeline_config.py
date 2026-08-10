@@ -1,0 +1,60 @@
+# src/utils/pipeline_config.py
+# GAS config.gs를 Python으로 이식한 공용 설정.
+# 비밀값(시트ID, 수신자 등)은 환경변수로 주입 — GitHub Secrets에서 채워짐.
+
+import os
+import re
+
+SHEET_ID = os.getenv("SHEET_ID", "")
+SHEET_RAW = os.getenv("SHEET_RAW", "네이버API(첨부파일용)")   # 후보 전량 + 최종선택 컬럼
+SHEET_MARKET = os.getenv("SHEET_MARKET", "금융시장")
+SHEET_HISTORY = os.getenv("SHEET_HISTORY", "발송이력")        # 매일 승인분 아카이브 (신규 탭)
+
+RAW_HEADER_ROW = 3  # 기존 시트 레이아웃과 동일 (헤더가 3행에 있음)
+
+EMAIL_RECIPIENTS = os.getenv("EMAIL_RECIPIENTS", "")  # 쉼표로 구분된 문자열
+EMAIL_WIDTH = 640
+
+# 요약/인트로 문단 생성에 쓰는 모델. GAS에서 이미 쓰고 있던 값과 동일하게 유지.
+SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL", "gpt-5.4-mini")
+
+# 차트는 아직 데이터 소스(금융시장 시트의 어느 range가 시계열 히스토리인지)를
+# 확인하지 못해 v2 1차 버전에서는 비활성화. 값을 확인한 뒤 True로 바꾸고
+# chart_utils.MARKET_HISTORY_RANGES를 채우면 활성화됨.
+ENABLE_CHARTS = False
+CHART_NAMES = ["삼성화재 주가", "원/달러 환율", "KOSPI", "S&P500"]
+
+COLORS = {
+    "primary": "#2F5597",
+    "primaryLight": "#EAEFF7",
+    "primaryLighter": "#DCE4F2",
+    "textDark": "#0A1F44",
+    "textBody": "#4B5768",
+    "textMuted": "#9AA3B5",
+    "border": "#DCE1EC",
+    "up": "#D93025",
+    "down": "#2F6FED",
+    "upTint": "#FBEAE9",
+    "downTint": "#EAF1FE",
+    "font": "'Malgun Gothic','Apple SD Gothic Neo',sans-serif",
+}
+
+# 뉴스 정렬 카테고리 - 판별은 배열 순서대로 첫 매칭 사용, 정렬은 order 값 기준
+# (GAS와 동일한 규칙: 삼성 관련 금융사 기사가 "금융권"이 아니라 "삼성"으로 분류되도록
+#  삼성을 금융권보다 먼저 체크)
+NEWS_CATEGORIES = [
+    (re.compile(r"국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법"), 0),
+    (re.compile(r"삼성"), 2),
+    (re.compile(r"은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사"), 1),
+    (re.compile(r"현대차|현대그룹|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계"), 3),
+]
+NEWS_CATEGORY_FALLBACK_ORDER = 4
+
+
+def categorize_article(headline: str, reason: str) -> int:
+    """헤드라인+선정이유 텍스트로 카테고리를 판별 (CONFIG.NEWS_CATEGORIES 순서대로 첫 매칭)."""
+    text = f"{headline or ''} {reason or ''}"
+    for pattern, order in NEWS_CATEGORIES:
+        if pattern.search(text):
+            return order
+    return NEWS_CATEGORY_FALLBACK_ORDER

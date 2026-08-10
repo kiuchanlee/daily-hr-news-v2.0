@@ -1,0 +1,50 @@
+name: HR News - 수집 파이프라인 (Job1)
+
+# 매일 정해진 시각에 GAS의 시간기반 트리거가 GitHub API로 이 워크플로우를 호출한다
+# (workflow_dispatch). GitHub 자체 schedule: cron은 정확도가 낮아 트리거로 쓰지 않는다.
+# 필요하면 저장소 Actions 탭에서 수동으로도 "Run workflow" 클릭 가능.
+on:
+  workflow_dispatch:
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Create creds.json from Secret
+        run: |
+          cat <<'JSON' > creds.json
+          ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JSON
+
+      - name: Set environment variables
+        run: |
+          echo "NAVER_CLIENT_ID=${{ secrets.NAVER_CLIENT_ID }}" >> "$GITHUB_ENV"
+          echo "NAVER_CLIENT_SECRET=${{ secrets.NAVER_CLIENT_SECRET }}" >> "$GITHUB_ENV"
+          echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> "$GITHUB_ENV"
+          echo "SHEET_ID=${{ secrets.SHEET_ID }}" >> "$GITHUB_ENV"
+
+      - name: Run 수집 파이프라인 (step0 -> step1 -> step2)
+        run: python src/main_pipeline.py
+
+      - name: Upload collected data as artifact (백업용, 디버깅용)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawled-news-data
+          path: |
+            data/
+            logs/

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+logs/
+src/logs/
+data/20*/
+creds.json
+.env
+venv/

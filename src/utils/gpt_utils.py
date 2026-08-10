@@ -1,0 +1,665 @@
+# src/utils/gpt_utils.py
+
+import re
+import os
+import json
+import time
+from typing import List
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+import pandas as pd
+from utils.logger import log_info, log_error
+from utils.openai_client import get_client as _get_client
+
+
+# ─────────────────────────────────────────────
+# 언론사 우선순위
+# 중복 클러스터 내 대표 기사 선택 기준
+# 1티어 → 2티어 → 3티어 순서로 우선 선택
+# ─────────────────────────────────────────────
+MEDIA_PRIORITY = [
+    # 1티어: 종합 대형 일간지
+    "조선일보", "중앙일보", "동아일보", "경향신문", "한겨레", "한국일보", "아시아경제", "헤럴드경제",
+    # 2티어: 경제/금융 전문지
+    "한국경제", "매일경제", "머니투데이", "이데일리", "파이낸셜뉴스", "조선비즈",
+    # 3티어: 보험/금융 전문매체
+    "한국보험신문", "보험저널", "보험신보",
+]
+
+MEDIA_PRIORITY_MAP = {m: (len(MEDIA_PRIORITY) - i) for i, m in enumerate(MEDIA_PRIORITY)}
+
+
+# ─────────────────────────────────────────────
+# 퓨샷 예시 (실제 선정/제외 기사 기반)
+# 좋은 예시·나쁜 예시를 GPT 시스템 프롬프트에 삽입해
+# "내가 원하는 기사의 결"을 GPT가 학습하도록 함
+# ─────────────────────────────────────────────
+FEW_SHOT_GOOD = [
+    ("정부, 내년부터 기업 지원금 '청년·지역인재 채용 성과' 따져서 준다",
+     "기업 채용 전략에 직접 영향을 주는 정부 정책 변화 → 1순위"),
+    ("KB국민은행 인니 법인, 직원 662명 감축·출장소 21곳 폐쇄",
+     "금융사의 인력 구조조정·조직 개편 → 2순위. 단, 같은 사건은 1건만 선택"),
+    ("SK AX, 머서와 손잡고 'AI 조직 운영' 모델 만든다",
+     "재계 상위권 대기업의 AI 기반 인사·조직 운영 변화 → 3순위"),
+    ("삼성바이오 노조, 초기업 노조 탈퇴 추진",
+     "대기업 계열사 노사 관계 변화 → 3순위. 단, 같은 그룹사 유사 기사가 여러 건이면 가장 대표적인 1건만"),
+    ("與 '정년 65세 연장' 재점화…임금체계 개편이 쟁점",
+     "기업 인사·보상에 영향 주는 노동법·정책 변화 → 1순위"),
+    ("오픈AI, 전사적 조직 개편 단행…AI 인재 조직 재편",
+     "글로벌 테크기업의 AI 조직 재편은 국내 HR 벤치마크 가치 → 3순위"),
+    ("실리콘밸리 인재 묶어둔 건 현금 아닌 RSU",
+     "글로벌 보상체계 트렌드로 국내 대기업 인사제도에 시사점 → 3순위"),
+    ("앤스로픽, '위험해서 봉인'했던 미토스...공격 기능 빼고 출시",
+     "글로벌 AI기업의 주요 전략·기술 결정 → HR·조직 전략에 시사점. 단, AI 기술 자체보다 인재·조직 맥락이 담긴 것 우선"),
+    ("네이버 D2SF, AI 보안 스타트업 에임인텔리전스 투자",
+     "단순 재무 투자가 아니라 AI 인재·기술 확보 전략의 일환 → 대기업 인재 확보 맥락이라 포함"),
+    ("박민우 현대차·기아 사장 '자율주행, 글로벌 협업·내재화 투트랙 추진'",
+     "국내 재계 상위권 기업의 글로벌 사업전략·조직 운영 방향 → 인재·조직 전략이 담긴 경영진 발언"),
+    ("'노벨상 수상자'·'4조원 몸값' 구글 인재들, 앤트로픽·오픈AI로 떠났다",
+     "글로벌 AI 인재 확보 경쟁 → 글로벌 테크기업의 인재 전략 동향"),
+    ("노란봉투법 시행 100일…하청노조 교섭요구 1161건",
+     "노동조합법 개정(노란봉투법) 시행 영향 → 기업 노사·고용에 직접 영향 주는 법안 변화"),
+    ("산안법 '안전의무' 지킨 기업들, 노동법 '사용자성 인정' 부메랑으로",
+     "'사용자성 인정' 등 노동법 변화 → 기업 노동·고용 정책에 영향 주는 법안 이슈"),
+    ("불 붙은 '만 65세' 정년 연장 논쟁…경총 입장 표명",
+     "정년 연장 논쟁·경총 입장 → 기업 인사·보상에 영향 주는 노동법·정책 변화"),
+    ("나델라 MS CEO 'AI, 소수 기업 독점해서는 안 돼'",
+     "글로벌 테크기업 MS의 AI 인재·조직 전략(토큰자본·인적자본) 발언"),
+    ("AI와 한팀 꾸린다…SKT, 사내 AX 혁신 2.0 본격화",
+     "SK텔레콤의 AI 에이전트 중심 조직문화 재설계 → 대기업 인사·조직 변화"),
+    ("금융사고 반복…책무구조도 확대 '실효성 논란'",
+     "금융사 대상 책무구조도 확대 시행 → 금융사 내부통제·조직 운영에 직접 영향 주는 제도 변화"),
+    ("길어지는 삼성바이오로직스 노사 협상, 내부 분열 조짐도",
+     "대기업 계열사의 노사 협상·파업 관련 → 대기업 노사 관계 변화"),
+    ("삼성전자, '오픈AI·구글·앤스로픽 기업용 버전' 도입 완료",
+     "삼성전자의 글로벌 테크기업 AI 전면 도입 → 대기업의 AI 기반 업무·조직 혁신"),
+    ("삼성, 글로벌 전략회의…HBM 공급 확대 점검",
+     "삼성그룹 글로벌 전략회의 → 그룹 리더십·경영 전략 동향"),
+]
+
+FEW_SHOT_BAD = [
+    ("'반도체 경력 대리급 추천 좀'…채팅창 열어 인재 찾는다",
+     "채용 플랫폼 서비스 소개 → 광고성. 어떤 기업도 조직/제도를 바꾼 게 아님"),
+    ("'5년 전이랑 확 바꼈네'…취준생들이 가장 취업하고 싶은 회사는",
+     "설문 기반 순위 리포트 → 광고성·피상적. 요약이 아무리 길어도 실질 변화 없음"),
+    ("부산진해경자청 혁신성장부 신설 등 조직개편",
+     "지자체 내부 조직개편 → 민간 HR과 무관. 제목에 '조직개편'이 있어도 지자체·공공기관이면 제외"),
+    ("촉법소년 재범률 성인의 3배…법무부, 소년 전담기관 전국 확대",
+     "사법·복지 정책으로 기업 노동·인사와 무관. '인력 확대'가 있어도 공공기관이면 제외"),
+    ("사람인, AI '커리어 매칭 에이전트' 5월 이용량 165% 증가",
+     "채용 플랫폼 실적 홍보 → 광고성. 이용량·성장률은 HR 정책 변화가 아님"),
+    ("엑스게이트, 사업·경영 분리 조직개편…김준형 부사장 선임",
+     "재계 상위권 아닌 중소·중견기업 조직개편 → 제외. 임원 선임 단신도 마찬가지"),
+    ("병력절벽에 軍 대수술…국방부, 병영·인사제도 개편",
+     "국방부 등 민간 노동계와 연관 약한 부처 개편 → 제외. '인사제도'가 있어도 군/공공이면 제외"),
+    ("내부 감시망 전면배치한 광동제약…부패방지위 격상",
+     "재계 Top10 아닌 제약사 내부 조직 개편 → 제외. 금융·보험 연관성 낮은 산업"),
+    ("인사처, 재해보상심의회 민간위원 모집",
+     "공공기관 위원 모집 공고 → HR 실무와 무관한 행정 공고"),
+    ("'하이브 인력사무소냐'…BTS 부산 공연에 공무원 대규모 투입 논란",
+     "엔터·공무원 관련 노무 사건 → 금융사·대기업 인사와 무관한 개별 사건"),
+    ("가상융합산업대전에서 AI 채용 트렌드 특강 개최",
+     "행사·설명회 안내성 기사 → 실질적 인사/조직 변화 없음"),
+    ("'계엄 관여' 軍 방첩사령부 해체…3대 핵심 기능 전부 쪼갠다",
+     "군 정보기관 해체·개편 → 민간 기업 HR과 완전 무관. '조직개편+인력재편'이어도 군·공공기관이면 제외"),
+    ("복잡해진 무역통상업무, AI로 규제 대응 및 효율화해야 [안진 클로즈업]",
+     "'~해야 한다'식 주장이 담긴 칼럼·기고·외부 원고 → 사실 보도가 아닌 개인·기관 의견이라 제외"),
+    ("'금리 부담에도 건설주 상승 동력 남았다…원전·대미투자 주목'",
+     "증권사 리포트 기반 투자추천·종목분석 기사 → HR 정책·조직 변화가 아니므로 제외"),
+    ("'5극 3특 전략, 초광역 성장엔진 육성에 집중해야'",
+     "연구기관·전문가의 정책 제언성 기고 → '~해야' 주장형 외부 원고라 제외"),
+    ("쿠팡, 6247억 과징금에 '초비상'…작년 번 돈 다 날릴 판",
+     "개인정보보호법 과징금·제재 기사 → HR이 핵심 아님. 인사 영향 추론은 견강부회"),
+    ("계약서 지연발급 삼성중공업, 공정위 제재 대신 113억 상생안",
+     "공정위 제재·협력사 상생 기사 → 핵심이 인사·조직 개편이 아니므로 제외"),
+    ("'더 안전한 래미안 만든다'…삼성물산, 화재 안전 기술 도입",
+     "안전기술·제품 도입 기사 → '소방 전담조직'은 곁가지. HR이 핵심 아님"),
+    ("삼성전자, '제12회 대학생 프로그래밍 챌린지' 참가자 모집",
+     "공모전·챌린지 참가자 모집 안내 → 실질 채용·인사 변화 아님"),
+    ("카카오, 창사 첫 파업에 2%대 하락…연초 대비 36% 급락",
+     "주가·증시 변동이 핵심인 기사 → 파업이 언급돼도 HR이 핵심 아니므로 제외"),
+    ("'반도체 억대 성과급', 벌어진 대기업-중기 초임 격차 더 키울 듯",
+     "중소기업 초임 격차가 초점 → 대기업 인사 담당이 관심 가질 사안 아님. 제외"),
+    ("쿠팡, 작년 일자리 8250개 늘렸다…'지방 투자'로 고용 창출 1위",
+     "특정 기업의 고용 창출 실적 홍보성 기사 → 인사·제도 변화가 핵심 아님. 제외"),
+    ("'장사보다 어렵다' 사장님들 '한숨'…알바 근무시간에 '벌벌'",
+     "자영업자·소상공인 관점 기사 → 대기업·금융사 HR과 무관. 제외"),
+    ("고용유지지원금, 대상 2배 늘었지만 수급액·기간 '뚝'",
+     "경영난 사업주 대상 고용유지지원금 → 인력이 부족하지 않은 대기업 관심사 아님. 제외"),
+    ("광고 화제성 발판 삼아 성장 꾀하는 G마켓",
+     "특정 기업(G마켓) 성장·홍보성 기사 → 희망퇴직 언급은 곁가지. 제외"),
+    ("'채용에서 학력 제한 없애도 될까?' (DBR 논증 AI 이벤트)",
+     "신문사 운영 이벤트·행사성 기사 → 실질적 인사/조직 변화 아님. 제외"),
+]
+
+
+# ─────────────────────────────────────────────
+# 1단계 중복 제거: TF-IDF 기반 클러스터링
+# - 제목을 2~4글자 char n-gram으로 벡터화
+# - 한국어 형태소 분석 없이도 잘 작동
+# - 유사도 0.5 이상이면 같은 기사로 묶음
+# - 전체 기사를 한 번에 비교 → 배치 경계 문제 없음
+# ─────────────────────────────────────────────
+def cluster_by_tfidf(df: pd.DataFrame, threshold: float = 0.5) -> List[List[int]]:
+    raw_headlines = df["헤드라인"].fillna("").tolist()
+    if len(raw_headlines) < 2:
+        return [[i] for i in range(len(raw_headlines))]
+
+    # 클러스터링용 정규화: 공백·특수문자 제거로 "조직개편"="조직 개편" 처리
+    headlines = [re.sub(r"[\s\W]+", "", h) for h in raw_headlines]
+
+    vectorizer = TfidfVectorizer(
+        analyzer="char_wb",  # 한국어에 효과적인 character n-gram
+        ngram_range=(2, 4),
+        min_df=1,
+    )
+    try:
+        tfidf_matrix = vectorizer.fit_transform(headlines)
+    except Exception as e:
+        log_error(f"⚠️ TF-IDF 벡터화 실패: {e}")
+        return [[i] for i in range(len(headlines))]
+
+    sim_matrix = cosine_similarity(tfidf_matrix)
+
+    visited = [False] * len(headlines)
+    clusters = []
+    for i in range(len(headlines)):
+        if visited[i]:
+            continue
+        cluster = [i]
+        visited[i] = True
+        for j in range(i + 1, len(headlines)):
+            if not visited[j] and sim_matrix[i][j] >= threshold:
+                cluster.append(j)
+                visited[j] = True
+        clusters.append(cluster)
+
+    return clusters
+
+
+# ─────────────────────────────────────────────
+# 클러스터 대표 기사 선택: 언론사 우선순위 적용
+# MEDIA_PRIORITY 리스트 순서대로 스캔 → 가장 앞 티어 언론사 선택
+# 매핑 없는 언론사면 클러스터 첫 번째 기사 선택
+# ─────────────────────────────────────────────
+def choose_representative(cluster_indices: List[int], df: pd.DataFrame) -> pd.Series:
+    cluster_df = df.iloc[cluster_indices]
+    for media in MEDIA_PRIORITY:
+        match = cluster_df[cluster_df["매체명"] == media]
+        if not match.empty:
+            return match.iloc[0]
+    return cluster_df.iloc[0]
+
+
+# ─────────────────────────────────────────────
+# 2단계 중복 제거: GPT-4o-mini 의미 기반 클러스터링
+# - TF-IDF가 놓친 "표현은 다르지만 같은 사건" 탐지
+#   예) 방첩사 해체 기사 10건, 삼성 AI 기사 6건 등
+# - 50건씩 배치로 나눠 GPT에게 같은 사건끼리 묶어달라 요청
+# - 각 클러스터에서 언론사 우선순위로 대표 1건 선택
+# - gpt-4o-mini 사용 (판단 단순 → 저비용으로 충분)
+# ─────────────────────────────────────────────
+def _build_dedup_prompt() -> str:
+    """GPT 중복 제거용 시스템 프롬프트."""
+    media_tiers = (
+        "언론사 우선순위 (대표 기사 선택 기준):\n"
+        "  1티어(우선): 조선일보, 중앙일보, 동아일보, 경향신문, 한겨레, 한국일보, 아시아경제, 헤럴드경제\n"
+        "  2티어: 한국경제, 매일경제, 머니투데이, 이데일리, 파이낸셜뉴스, 조선비즈\n"
+        "  3티어: 한국보험신문, 보험저널, 보험신보\n"
+        "  티어 미포함: 그 외 매체"
+    )
+    return f"""당신은 뉴스 중복 제거 전문가입니다.
+아래 기사 목록에서 같은 사건·같은 발표를 다룬 기사끼리 묶어주세요.
+
+[중복 판단 기준]
+- 같은 기업/기관의 같은 발표나 사건을 다룬 기사는 중복
+- 제목 표현이 달라도 요약 내용이 같은 사건이면 중복
+- 주제가 비슷해도 다른 기업/기관이면 별개
+
+[대표 기사 선택 기준]
+{media_tiers}
+같은 묶음 내에서 가장 높은 티어 언론사 기사를 대표로 선택.
+티어가 같으면 첫 번째 기사 선택.
+
+[출력 형식]
+반드시 아래 JSON 형식으로만 출력. 다른 텍스트 없이 JSON만 출력.
+{{"clusters": [[대표번호, 중복번호, ...], [대표번호], ...]}}
+
+예시: 기사 1,3,5가 같은 사건이고 1이 대표, 기사 2,4가 같은 사건이고 2가 대표, 기사 6이 단독이면:
+{{"clusters": [[1, 3, 5], [2, 4], [6]]}}
+"""
+
+
+def deduplicate_with_gpt_mini(df: pd.DataFrame, batch_size: int = 30) -> pd.DataFrame:
+    """
+    GPT-4o-mini로 의미 기반 중복 제거.
+    50건씩 배치로 나눠 처리 → 각 배치에서 클러스터 형성 → 언론사 우선순위로 대표 선택.
+    배치 경계를 넘는 중복은 2회 패스로 처리.
+    """
+    if df.empty:
+        return df
+
+    df = df.copy().reset_index(drop=True)
+
+    def process_batch(batch_df: pd.DataFrame) -> pd.DataFrame:
+        """배치 내 중복 제거 후 대표 기사만 반환."""
+        if len(batch_df) <= 1:
+            return batch_df
+
+        # GPT에게 넘길 기사 목록 구성
+        lines = []
+        for i, row in batch_df.iterrows():
+            headline = str(row.get("헤드라인", ""))[:80]
+            summary  = str(row.get("요약", ""))[:150]
+            media    = str(row.get("매체명", ""))
+            lines.append(f"{i+1}. [{media}] {headline} | {summary}")
+
+        user_prompt = "아래 기사들을 같은 사건끼리 묶어주세요:\n\n" + "\n".join(lines)
+
+        # API 호출 — 일시적 네트워크 오류 대비 최대 2회 재시도
+        raw = None
+        for attempt in range(2):
+            try:
+                response = _get_client().chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[
+                        {"role": "system", "content": _build_dedup_prompt()},
+                        {"role": "user",   "content": user_prompt},
+                    ],
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                    timeout=30,
+                )
+                raw = response.choices[0].message.content.strip()
+                break
+            except Exception as e:
+                if attempt < 1:
+                    log_info(f"  ⏳ 중복제거 재시도 ({type(e).__name__})")
+                    time.sleep(2)
+                else:
+                    log_error(f"⚠️ GPT 중복 제거 실패: {e} → 배치 원본 유지")
+                    return batch_df
+
+        try:
+            data = json.loads(raw)
+            clusters_raw = data.get("clusters", [])
+
+            # 클러스터에서 대표 기사 추출
+            representatives = []
+            seen = set()
+            for cluster in clusters_raw:
+                # GPT 응답은 1-based → 0-based 변환
+                indices = [int(n) - 1 for n in cluster
+                           if str(n).isdigit() and 0 <= int(n) - 1 < len(batch_df)]
+                if not indices:
+                    continue
+                # 언론사 우선순위로 대표 선택
+                best_idx = indices[0]
+                best_score = MEDIA_PRIORITY_MAP.get(
+                    str(batch_df.iloc[indices[0]].get("매체명", "")), 0)
+                for idx in indices[1:]:
+                    score = MEDIA_PRIORITY_MAP.get(
+                        str(batch_df.iloc[idx].get("매체명", "")), 0)
+                    if score > best_score:
+                        best_score = score
+                        best_idx = idx
+                if best_idx not in seen:
+                    seen.add(best_idx)
+                    representatives.append(batch_df.iloc[best_idx])
+
+            if len(representatives) >= max(1, len(batch_df) // 5):
+                return pd.DataFrame(representatives).reset_index(drop=True)
+
+            log_error(f"⚠️ GPT 중복 제거 파싱 부족 → 배치 원본 유지")
+            return batch_df
+
+        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            log_error(f"⚠️ GPT 중복 제거 JSON 파싱 실패: {e} → 배치 원본 유지")
+            return batch_df
+
+    # 1-pass: 전체를 배치로 나눠 처리
+    pass1_results = []
+    for start in range(0, len(df), batch_size):
+        batch = df.iloc[start:start + batch_size].reset_index(drop=True)
+        result = process_batch(batch)
+        pass1_results.append(result)
+
+    df_pass1 = pd.concat(pass1_results, ignore_index=True)
+    log_info(f"  ② GPT-mini 1-pass 후: {len(df_pass1)}건 (제거: {len(df) - len(df_pass1)}건)")
+
+    # 2-pass: 배치 경계를 넘는 중복 추가 제거
+    # 1-pass 후 건수가 충분히 줄었으면 한 배치로 처리 가능
+    if len(df_pass1) <= batch_size * 2:
+        df_pass2 = process_batch(df_pass1.reset_index(drop=True))
+    else:
+        pass2_results = []
+        for start in range(0, len(df_pass1), batch_size):
+            batch = df_pass1.iloc[start:start + batch_size].reset_index(drop=True)
+            pass2_results.append(process_batch(batch))
+        df_pass2 = pd.concat(pass2_results, ignore_index=True)
+
+    log_info(f"  ② GPT-mini 2-pass 후: {len(df_pass2)}건 (추가 제거: {len(df_pass1) - len(df_pass2)}건)")
+    return df_pass2.reset_index(drop=True)
+
+
+# ─────────────────────────────────────────────
+# 전체 중복 제거 파이프라인
+# TF-IDF(1차, 글자 유사) → GPT-4o-mini(2차, 의미 유사)
+# 임베딩 단계 제거 — GPT-mini가 더 정확하고 비용도 저렴
+# ─────────────────────────────────────────────
+def deduplicate_articles(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+
+    log_info(f"🔍 중복 제거 시작: {len(df)}건 입력")
+
+    # 1단계: TF-IDF — 글자 유사 중복 빠르게 제거 (무료)
+    df_work = df.copy().reset_index(drop=True)
+    tfidf_clusters = cluster_by_tfidf(df_work, threshold=0.5)
+    representatives = [choose_representative(c, df_work) for c in tfidf_clusters]
+    df_pass1 = pd.DataFrame(representatives).reset_index(drop=True)
+    log_info(f"  ① TF-IDF 후: {len(df_pass1)}건 (제거: {len(df_work) - len(df_pass1)}건)")
+
+    # 2단계: GPT-4o-mini — 의미 기반 중복 제거
+    # 방첩사 10건, 삼성 AI 6건처럼 표현이 달라도 같은 사건이면 묶음
+    df_pass2 = deduplicate_with_gpt_mini(df_pass1)
+
+    log_info(f"✅ 중복 제거 완료: {len(df)}건 → {len(df_pass2)}건")
+    return df_pass2
+
+
+# ─────────────────────────────────────────────
+# 자동 누적 퓨샷 예시 (data/fewshot_examples.json)
+# - 매일 승인 결과를 feedback_archiver.py가 이 파일에 계속 추가함
+#   (승인된 기사 = good, 후보였지만 승인 안 된 기사 = bad)
+# - 파일이 없거나 형식이 깨져도 파이프라인이 죽지 않도록 방어적으로 로드
+# - 프롬프트가 무한정 길어지는 걸 막기 위해 최근 항목 위주로 개수 상한을 둠
+#   (오래된 항목 정리는 feedback_archiver.py의 60일 보관 정책이 담당)
+# ─────────────────────────────────────────────
+FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
+MAX_EXTRA_EXAMPLES_PER_SIDE = 40  # good/bad 각각 최근 N개까지만 프롬프트에 포함
+
+
+def _load_extra_fewshot_examples() -> tuple[List[tuple], List[tuple]]:
+    """data/fewshot_examples.json에서 누적된 (헤드라인, 이유) 예시를 읽어온다.
+    형식: {"good": [{"headline": "...", "reason": "...", "date": "YYYY-MM-DD"}, ...], "bad": [...]}
+    없거나 깨져 있으면 빈 리스트 반환 (기존 하드코딩 예시만으로도 정상 동작)."""
+    if not os.path.exists(FEWSHOT_JSON_PATH):
+        return [], []
+    try:
+        with open(FEWSHOT_JSON_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        log_error(f"⚠️ fewshot_examples.json 로드 실패: {e} → 하드코딩 예시만 사용")
+        return [], []
+
+    def to_pairs(entries):
+        pairs = [(e.get("headline", ""), e.get("reason", "")) for e in entries if e.get("headline")]
+        return pairs[-MAX_EXTRA_EXAMPLES_PER_SIDE:]  # 최근 항목 위주로 상한
+
+    return to_pairs(data.get("good", [])), to_pairs(data.get("bad", []))
+
+
+# ─────────────────────────────────────────────
+# 퓨샷 시스템 프롬프트 조립
+# 선별 우선순위 + 화이트리스트 + 좋은/나쁜 예시
+# (하드코딩된 기본 예시 + 매일 자동 누적되는 예시를 합쳐서 사용)
+# ─────────────────────────────────────────────
+def _build_fewshot_prompt() -> str:
+    extra_good, extra_bad = _load_extra_fewshot_examples()
+    if extra_good or extra_bad:
+        log_info(f"📚 자동 누적 퓨샷 예시 반영: 좋은예시 +{len(extra_good)}건, 나쁜예시 +{len(extra_bad)}건")
+
+    good_examples = "\n".join(
+        [f'  - 제목: "{h}"\n    → 선정 이유: {r}' for h, r in FEW_SHOT_GOOD + extra_good]
+    )
+    bad_examples = "\n".join(
+        [f'  - 제목: "{h}"\n    → 제외 이유: {r}' for h, r in FEW_SHOT_BAD + extra_bad]
+    )
+    return f"""당신은 삼성화재 HR Analytics Center의 수석 HR 애널리스트입니다.
+매일 아침 임원진에게 보고할 핵심 HR 뉴스를 선별하는 것이 당신의 역할입니다.
+
+[포함 기준 — 아래 중 하나에 명확히 해당해야 선별]
+A. 기업에 직접 적용되는 노동·고용 정책·법안 변화 (근로기준법, 최저임금, 고용보험 등)
+B. 금융사·보험사·금융지주·은행·증권의 인사·조직·제도 개편
+C. 재계 상위 10대 그룹(삼성·SK·현대차·LG·롯데·한화·GS·현대중공업·신세계·CJ)의
+   인사·조직·보상·노사 변화
+D. 글로벌 테크기업(오픈AI·구글·MS·애플·메타·아마존 등)의 조직·인재 전략 변화
+E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 무관, 업계 전체 변화)
+
+[핵심 판단 규칙 — 반드시 지킬 것]
+1. 기사의 '핵심 주제'가 인사·조직·노사·채용·보상·HR이어야 함.
+   기사에 인사 관련 단어가 곁가지로 한두 번 나온다고 선별하면 안 됨.
+2. 다음은 HR이 핵심이 아니므로 제외:
+   - 과징금·제재·소송 등 법적 분쟁 (인사 영향을 '추론'할 수 있어도 제외)
+   - 주가·증시·시가총액 변동 기사 (노사 이슈가 곁가지로 언급돼도 제외)
+   - 안전기술·제품·설비 도입 (전담조직 언급이 곁가지면 제외)
+   - 협력사 상생·사회공헌 발표 (조직 개편이 핵심이 아니면 제외)
+   - 단순 재무·지분 투자 발표 (단, AI 인재·기술 확보가 목적인 투자는 포함)
+   - 행사·포럼·챌린지·공모전 개최/참가자 모집 안내
+3. A~E에 '명확히' 해당하지 않으면 제외. 애매하면 제외.
+   인사·조직 변화가 기사의 중심이라고 확신할 때만 선택.
+4. [예외] 대기업의 대규모 사업 확장·투자 기사라도, 대량 채용·인재 확보·
+   인력 수요 변화가 핵심 내용이면 포함. (단, 칼럼·사설·기고체 기사는 형식 기준에 따라 제외)
+
+[기업 범위 기준]
+- 대기업 = 재계 상위 10대 그룹사. 중소·중견기업 단순 조직개편은 제외
+- 군·지자체·공공기관 조직개편은 항상 제외 (민간 HR과 무관)
+- 금융·보험과 무관한 산업(제약·식음료 등) 개별 기업은 우선순위 낮음
+
+[기사 형식 기준]
+- 칼럼·기고·사설 등 '~해야 한다'식 주장·제언성 외부 원고는 제외 (사실 보도만 채택)
+- 증권사 리포트 기반 투자추천·종목분석·업종전망 기사는 제외
+
+[선별 예시 ✅]
+{good_examples}
+
+[제외 예시 ❌]
+{bad_examples}
+
+[중요] 기업에 적용되는 정책·법안은 정부 발 기사여도 항상 A 기준으로 포함
+[중요] 같은 사건을 다룬 기사가 남아있으면 가장 대표적인 1건만 선택
+"""
+
+
+# ─────────────────────────────────────────────
+# 퓨샷 GPT-4o 최종 선별
+# - 화이트리스트(A~E) 기준 충족 기사만 선별
+# - 30건 강제 아님 — 기준 미달이면 그보다 적어도 됨
+# - 선별된 기사: 최종선택="V", 선정이유=GPT 한 줄 이유
+# - 탈락된 기사: 최종선택="",  선정이유=""
+# - 전체 행 유지 → Google Sheets에서 최종선택="V" 필터로 조회
+# ─────────────────────────────────────────────
+def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
+    """배치 단위로 GPT-4o가 선별 → {원본인덱스: 이유} 반환."""
+    # 배치 내 번호는 1부터 재부여 (원본 인덱스와 분리)
+    # position(0-based) → 원본 인덱스 매핑 테이블
+    pos_to_idx = list(batch_df.index)
+
+    lines = []
+    for pos, (_, row) in enumerate(batch_df.iterrows()):
+        headline = str(row.get("헤드라인", ""))[:80]
+        summary  = str(row.get("요약", ""))[:250]
+        media    = str(row.get("매체명", ""))
+        lines.append(f"{pos + 1}. [{media}] 제목: {headline}\n   요약: {summary}")
+
+    user_prompt = (
+        "아래 기사 목록에서 포함 기준(A~E)에 해당하는 기사를 모두 선별하세요.\n"
+        "기준에 부합하면 건수 제한 없이 모두 선택하세요. 관련 기사를 놓치지 마세요.\n"
+        "명확히 무관한 기사(지자체·군·공공기관 개편, 광고성, 중소기업, 단순 행사·통계)만 제외하세요.\n"
+        "같은 사건을 다룬 기사가 여러 건이면 가장 대표적인 1건만 선택하세요.\n"
+        "판단 시 제목만 보지 말고 반드시 요약까지 함께 검토하세요.\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        "출력 형식 (번호에 대괄호 붙이지 마세요. 관련 기사가 하나도 없을 때만 아무것도 출력하지 마세요):\n"
+        "번호: 8, 이유: 한 줄 이유\n"
+        "번호: 12, 이유: 한 줄 이유"
+    )
+
+    selected = {}
+    for attempt in range(2):
+        try:
+            response = _get_client().chat.completions.create(
+                model="gpt-4o",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user",   "content": user_prompt},
+                ],
+                temperature=0.1,
+                timeout=45,
+            )
+            reply = response.choices[0].message.content.strip()
+            for line in reply.split("\n"):
+                m = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?.*?이유\s*:\s*(.+)', line)
+                if not m:
+                    continue
+                pos = int(m.group(1)) - 1  # 배치 내 1-based 번호 → 0-based position
+                if 0 <= pos < len(pos_to_idx):
+                    real_idx = pos_to_idx[pos]   # position → 원본 인덱스
+                    selected[real_idx] = m.group(2).strip()
+            return selected
+        except Exception as e:
+            if attempt < 1:
+                log_info(f"  ⏳ 선별 재시도 ({type(e).__name__})")
+                time.sleep(2)
+            else:
+                log_error(f"⚠️ GPT 선별 배치 실패: {e}")
+    return selected
+
+
+def _dedup_selected(df_selected: pd.DataFrame) -> set:
+    """
+    선별된 기사들에서 배치 경계를 넘는 같은 사건 중복을 GPT로 한 번 더 정리.
+    카카오 파업 6건처럼 여러 배치에 흩어져 살아남은 중복을 제거.
+    반환: 최종 유지할 원본 인덱스 set (실패 시 전체 유지)
+    """
+    if len(df_selected) <= 1:
+        return set(df_selected.index)
+
+    pos_to_idx = list(df_selected.index)
+    lines = []
+    for pos, (_, row) in enumerate(df_selected.iterrows()):
+        headline = str(row.get("헤드라인", ""))[:80]
+        summary  = str(row.get("요약", ""))[:150]
+        media    = str(row.get("매체명", ""))
+        lines.append(f"{pos + 1}. [{media}] {headline} | {summary}")
+
+    user_prompt = (
+        "아래는 이미 선별된 기사들입니다. 이 중에서 '명백히 동일한 사건·동일한 발표'를 "
+        "다룬 중복 기사쌍을 찾으세요.\n"
+        "각 중복 그룹에서 대표 1건만 남기고, 나머지 중복분의 번호만 제거 대상으로 지정하세요.\n\n"
+        "[매우 중요한 원칙]\n"
+        "- 주제가 비슷하다고 묶지 마세요. 완전히 같은 사건일 때만 중복입니다.\n"
+        "  예: '카카오 파업' 기사 3건 = 중복 / '카카오 파업'과 'SK 조직개편' = 별개\n"
+        "- 같은 회사라도 다른 사안이면 별개입니다.\n"
+        "  예: '삼성 노조' vs '삼성 공장 투자' = 별개\n"
+        "- 조금이라도 다른 사건이면 제거하지 말고 모두 남기세요. 확실한 중복만 제거.\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        '반드시 JSON만 출력. 제거할 중복분의 번호만 나열 (없으면 빈 배열):\n'
+        '{"remove": [제거할 중복 번호들]}\n'
+        '예: 4번이 2번과 중복, 7번이 5번과 중복이면 {"remove": [4, 7]}'
+    )
+
+    for attempt in range(2):
+        try:
+            response = _get_client().chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[
+                    {"role": "system", "content": "당신은 뉴스 중복 제거 전문가입니다. 명백히 동일한 사건만 중복으로 판단하고, 대표는 종합일간지(조선·중앙·동아 등)를 우선 남깁니다. 애매하면 중복이 아닌 것으로 간주해 남깁니다."},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0,
+                response_format={"type": "json_object"},
+                timeout=30,
+            )
+            data = json.loads(response.choices[0].message.content.strip())
+            remove_pos = data.get("remove", [])
+            remove_idx = set()
+            for n in remove_pos:
+                if str(n).isdigit() and 0 <= int(n) - 1 < len(pos_to_idx):
+                    remove_idx.add(pos_to_idx[int(n) - 1])
+            # 안전장치: 절반 넘게 제거하려 하면 과잉으로 보고 무시
+            if len(remove_idx) > len(df_selected) // 2:
+                log_error(f"⚠️ 2차 중복정리 과잉({len(remove_idx)}건 제거 시도) → 전체 유지")
+                return set(df_selected.index)
+            keep_idx = set(df_selected.index) - remove_idx
+            return keep_idx if keep_idx else set(df_selected.index)
+        except Exception as e:
+            if attempt < 1:
+                time.sleep(2)
+            else:
+                log_error(f"⚠️ 2차 중복 정리 실패: {e} → 선별 결과 전체 유지")
+    return set(df_selected.index)
+
+
+def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFrame:
+    if df.empty:
+        return df
+
+    system_prompt = _build_fewshot_prompt()
+    candidates = df.copy().reset_index(drop=True)
+    candidates["최종선택"] = ""
+    candidates["선정이유"] = ""
+
+    # 1차: 전체를 배치로 쪼개 선별 (전체 후보 빠짐없이 검토)
+    all_selected = {}
+    for start in range(0, len(candidates), batch_size):
+        batch = candidates.iloc[start:start + batch_size]
+        picked = _select_batch(batch, system_prompt)
+        all_selected.update(picked)
+
+    log_info(f"  배치 선별 완료: {len(all_selected)}건 선택 / 전체 {len(candidates)}건")
+
+    # 2차: 배치 경계를 넘는 같은 사건 중복 정리 (카카오 6건 → 1건)
+    if len(all_selected) > 1:
+        sel_idx = list(all_selected.keys())
+        keep_idx = _dedup_selected(candidates.loc[sel_idx])
+        removed = len(sel_idx) - len(keep_idx)
+        if removed > 0:
+            log_info(f"  2차 중복 정리: {len(sel_idx)}건 → {len(keep_idx)}건 (중복 {removed}건 제거)")
+        all_selected = {idx: all_selected[idx] for idx in keep_idx if idx in all_selected}
+
+    # 결과 마킹 (건수 제한 없이 관련된 기사 모두 V)
+    # 배치 경계를 넘는 같은 사건 중복은 각 배치에서 이미 1건만 선택됨
+    for idx, reason in all_selected.items():
+        if idx in candidates.index:
+            candidates.at[idx, "최종선택"] = "V"
+            candidates.at[idx, "선정이유"] = reason
+
+    selected_count = (candidates["최종선택"] == "V").sum()
+    if selected_count > 0:
+        log_info(f"✅ GPT 선별 완료: {selected_count}건 선택 / 전체 {len(candidates)}건 유지")
+        # 선정된 기사 제목 + 선정이유를 로그에 출력
+        log_info("📋 최종 선정 기사 목록:")
+        sel_df = candidates[candidates["최종선택"] == "V"]
+        for n, (_, row) in enumerate(sel_df.iterrows(), 1):
+            head = str(row.get("헤드라인", ""))[:50]
+            media = str(row.get("매체명", ""))
+            reason = str(row.get("선정이유", ""))
+            log_info(f"  {n}. [{media}] {head} | 사유: {reason}")
+        return candidates.reset_index(drop=True)
+
+    # 폴백: 한 건도 못 골랐을 때만 언론사 우선순위 상위 30건
+    log_error("⚠️ GPT 선별 0건 → 폴백 실행")
+    candidates["_score"] = candidates["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
+    top_idx = candidates.nlargest(30, "_score").index
+    candidates.loc[top_idx, "최종선택"] = "V"
+    candidates.loc[top_idx, "선정이유"] = "자동 선별 (폴백)"
+    candidates = candidates.drop(columns=["_score"])
+    log_info(f"✅ 폴백 선별 완료: 상위 30건 마킹")
+    return candidates.reset_index(drop=True)
+
+
+# ─────────────────────────────────────────────
+# 하위 호환: 기존 함수명 유지
+# ─────────────────────────────────────────────
+def deduplicate_news_with_gpt_twopass(df: pd.DataFrame, **kwargs) -> pd.DataFrame:
+    return deduplicate_articles(df)
+
+
+def analyze_articles_batch(df: pd.DataFrame, **kwargs) -> pd.DataFrame:
+    result = select_top30_with_gpt(df)
+    result["중요도"] = 5
+    return result

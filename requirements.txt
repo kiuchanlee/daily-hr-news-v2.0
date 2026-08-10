@@ -1,0 +1,27 @@
+# 데이터 처리
+numpy
+pandas
+
+# 중복 제거 (TF-IDF)
+scikit-learn
+
+# GPT / 임베딩
+openai
+
+# 웹 크롤링
+requests
+beautifulsoup4
+
+# Google Sheets 업로드
+gspread
+gspread_dataframe
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+google-api-python-client
+
+# 기타
+tqdm
+matplotlib
+papermill
+nbconvert

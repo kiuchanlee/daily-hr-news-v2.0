@@ -1,0 +1,101 @@
+# src/hra_news_step1.py
+# 중복 제거(TF-IDF + 임베딩) → 퓨샷 GPT 최종 10건 선별
+
+import os
+import sys
+import html
+import pandas as pd
+from utils.logger import log_info, log_error
+from utils.file_manager import get_today_folder, get_today_filename
+from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt
+
+# 도메인 → 한글 언론사명 매핑
+DOMAIN_TO_KOREAN = {
+    "www.chosun.com":      "조선일보",
+    "biz.chosun.com":      "조선비즈",
+    "weekly.chosun.com":   "주간조선",
+    "www.joins.com":       "중앙일보",
+    "www.donga.com":       "동아일보",
+    "weekly.donga.com":    "주간동아",
+    "www.khan.co.kr":      "경향신문",
+    "weekly.khan.co.kr":   "주간경향",
+    "www.hani.co.kr":      "한겨레",
+    "www.hankyung.com":    "한국경제",
+    "magazine.hankyung.com": "매거진한경",
+    "www.mk.co.kr":        "매일경제",
+    "magazine.mk.co.kr":   "매경이코노미",
+    "mbn.mk.co.kr":        "매일경제",
+    "www.edaily.co.kr":    "이데일리",
+    "www.mt.co.kr":        "머니투데이",
+    "www.fnnews.com":      "파이낸셜뉴스",
+    "www.hankookilbo.com": "한국일보",
+    "view.asiae.co.kr":    "아시아경제",
+    "news.heraldcorp.com": "헤럴드경제",
+    "heraldcorp.com":      "헤럴드경제",
+    "www.sisain.co.kr":    "시사인",
+    "www.insnews.co.kr":   "한국보험신문",
+    "www.insjournal.co.kr":"보험저널",
+    "insweek.co.kr":       "보험신보",
+    "sports.donga.com":    "스포츠동아",
+    "sports.khan.co.kr":   "경향스포츠",
+}
+
+
+def main():
+    log_info("=" * 50)
+    log_info("📄 Step 1 시작: 중복 제거 → 퓨샷 GPT 10건 선별")
+    log_info("=" * 50)
+
+    today_folder = get_today_folder()
+    input_file  = os.path.join(today_folder, get_today_filename("step0_raw.csv"))
+    output_file = os.path.join(today_folder, get_today_filename("step1_filtered.csv"))
+
+    # ── 1. 파일 로드 ──────────────────────────────
+    if not os.path.exists(input_file):
+        log_error(f"❌ 입력 파일 없음: {input_file}")
+        sys.exit(1)
+
+    try:
+        df = pd.read_csv(input_file, encoding="utf-8-sig")
+    except Exception as e:
+        log_error(f"❌ CSV 로드 실패: {e}")
+        sys.exit(1)
+
+    if df.empty or "URL" not in df.columns:
+        log_info("⚠️ 처리할 데이터 0건 → 빈 결과 저장")
+        empty_df = pd.DataFrame(columns=["구분", "키워드", "일자", "헤드라인",
+                                          "요약", "매체명", "URL", "row_id",
+                                          "중요도", "최종선택", "선정이유"])
+        empty_df.to_csv(output_file, index=False, encoding="utf-8-sig")
+        return
+
+    log_info(f"📥 로드 완료: {len(df)}건")
+
+    # ── 2. 언론사명 한글 변환 ──────────────────────
+    df["매체명"] = df["매체명"].map(DOMAIN_TO_KOREAN).fillna(df["매체명"])
+
+    # ── 3. 헤드라인 HTML 태그 제거 ────────────────
+    df["헤드라인"] = df["헤드라인"].apply(html.unescape)
+    df["헤드라인"] = df["헤드라인"].str.replace(r"\[.*?\]", "", regex=True).str.strip()
+
+    # ── 4. 인덱스 정리 ────────────────────────────
+    df = df.reset_index(drop=True)
+
+    # ── 5. TF-IDF + 임베딩 2단계 중복 제거 ────────
+    df = deduplicate_articles(df)
+    df = df.reset_index(drop=True)
+    df["row_id"] = df.index
+
+    # ── 6. 퓨샷 GPT 최종 30건 선별 ────────────────
+    log_info(f"🤖 GPT 퓨샷 선별 실행 중... (후보: {len(df)}건 → 목표: 30건)")
+    df_final = select_top30_with_gpt(df)
+
+    # ── 7. 저장 ───────────────────────────────────
+    os.makedirs(today_folder, exist_ok=True)
+    df_final.to_csv(output_file, index=False, encoding="utf-8-sig")
+    log_info(f"✅ Step 1 완료: {len(df_final)}건 저장 → {output_file}")
+    log_info("=" * 50)
+
+
+if __name__ == "__main__":
+    main()

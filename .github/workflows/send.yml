@@ -1,0 +1,72 @@
+name: HR News - 발송 파이프라인 (Job2)
+
+# 트리거 방식 3가지:
+#  1) 모바일 승인 페이지에서 "승인" 버튼 -> GAS가 이 워크플로우를 호출
+#  2) 18:00까지 승인이 없으면 GAS가 폴백으로 동일하게 호출
+#  3) 결과가 마음에 안 들 때 Sheet를 고친 뒤 사람이 Actions 탭에서 수동으로 "Run workflow"
+#     (그때는 dry_run 입력을 true로 주면 실제 발송 없이 미리보기만 가능)
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true로 주면 실제 발송 없이 미리보기만 (아카이브/퓨샷 갱신도 건너뜀)"
+        required: false
+        default: "false"
+      force:
+        description: "true로 주면 오늘 이미 발송했어도 강제로 재발송"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write  # data/fewshot_examples.json 자동 커밋에 필요
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Create creds.json from Secret
+        run: |
+          cat <<'JSON' > creds.json
+          ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          JSON
+
+      - name: Set environment variables
+        run: |
+          echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> "$GITHUB_ENV"
+          echo "SHEET_ID=${{ secrets.SHEET_ID }}" >> "$GITHUB_ENV"
+          echo "EMAIL_RECIPIENTS=${{ secrets.EMAIL_RECIPIENTS }}" >> "$GITHUB_ENV"
+          echo "SMTP_HOST=${{ secrets.SMTP_HOST }}" >> "$GITHUB_ENV"
+          echo "SMTP_PORT=${{ secrets.SMTP_PORT }}" >> "$GITHUB_ENV"
+          echo "SMTP_USER=${{ secrets.SMTP_USER }}" >> "$GITHUB_ENV"
+          echo "SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
+
+      - name: Run 발송 파이프라인 (step3)
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          python src/hra_news_step3_send.py $ARGS
+
+      - name: Commit updated fewshot_examples.json (dry-run이 아닐 때만)
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        run: |
+          git config user.name "hr-news-bot"
+          git config user.email "hr-news-bot@users.noreply.github.com"
+          git add data/fewshot_examples.json
+          git diff --cached --quiet && echo "변경 없음, 커밋 생략" || git commit -m "chore: 퓨샷 예시 자동 갱신 ($(date +%F))"
+          git push
