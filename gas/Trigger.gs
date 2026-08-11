@@ -265,14 +265,20 @@ function doGet(e) {
         }
         refreshStatus();
 
+        // 방금 트리거한 워크플로우가 GitHub API에 "실행 중"으로 등록되기까지 몇 초 걸리는 경우가 있어서,
+        // 트리거 직후엔 몇 초 간격으로 여러 번 재조회해서 이전 실행의 낡은 상태가 안 남게 한다.
+        function pollAfterTrigger() {
+          [4000, 9000, 15000, 25000].forEach(ms => setTimeout(refreshStatus, ms));
+        }
+
         function rerunCollect() {
           if (!confirm('수집 파이프라인을 다시 실행할까요? (몇 분 정도 걸립니다)')) return;
           document.getElementById('rerunBtn').disabled = true;
           google.script.run
             .withSuccessHandler(function(res) {
               document.getElementById('rerunBtn').disabled = false;
-              alert(res.ok ? '수집을 다시 시작했습니다. 잠시 후 새로고침해서 확인해주세요.' : ('실패: ' + res.error));
-              if (res.ok) refreshStatus();
+              alert(res.ok ? '수집을 다시 시작했습니다. 잠시 후 상태가 갱신됩니다.' : ('실패: ' + res.error));
+              if (res.ok) pollAfterTrigger();
             })
             .withFailureHandler(function(err) {
               document.getElementById('rerunBtn').disabled = false;
@@ -287,12 +293,14 @@ function doGet(e) {
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
           google.script.run
             .withSuccessHandler(function(res) {
+              document.getElementById('submitBtn').disabled = false;
               document.getElementById('status').innerText = res.ok
-                ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다.'
+                ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다. (오늘 이미 발송했다면 스킵될 수 있어요)'
                 : ('❌ 실패: ' + res.error);
-              if (res.ok) refreshStatus();
+              if (res.ok) pollAfterTrigger();
             })
             .withFailureHandler(function(err) {
+              document.getElementById('submitBtn').disabled = false;
               document.getElementById('status').innerText = '❌ 오류: ' + err.message;
             })
             .approveSelection(selected);
