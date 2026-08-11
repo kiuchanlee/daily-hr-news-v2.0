@@ -42,6 +42,22 @@ def _prune_old(entries: list, today: datetime) -> list:
     return kept
 
 
+def _dedup_keep_latest(entries: list) -> list:
+    """헤드라인이 같은 예시가 여러 번 쌓이면 1건만 남긴다.
+    날짜가 더 최근인 것을 우선하고, 같은 날짜면 나중에 처리된(리스트 뒤쪽) 것을 남긴다."""
+    def sort_key(e):
+        try:
+            return datetime.strptime(e.get("date", ""), "%Y-%m-%d")
+        except Exception:
+            return datetime.min
+
+    ordered = sorted(entries, key=sort_key)  # 오래된 것 -> 최신 것 순으로 정렬
+    latest_by_headline = {}
+    for e in ordered:
+        latest_by_headline[e.get("headline", "")] = e  # 뒤에서 덮어써서 최신 것만 남음
+    return list(latest_by_headline.values())
+
+
 def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤드라인", reason_col="선정이유"):
     """오늘 승인/미승인 결과를 fewshot_examples.json에 반영 (60일 롤링 보관)."""
     today = datetime.now()
@@ -63,8 +79,8 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         }
         (good_new if is_selected else bad_new).append(entry)
 
-    data["good"] = _prune_old(data.get("good", []) + good_new, today)
-    data["bad"] = _prune_old(data.get("bad", []) + bad_new, today)
+    data["good"] = _prune_old(_dedup_keep_latest(data.get("good", []) + good_new), today)
+    data["bad"] = _prune_old(_dedup_keep_latest(data.get("bad", []) + bad_new), today)
 
     os.makedirs(os.path.dirname(FEWSHOT_JSON_PATH), exist_ok=True)
     with open(FEWSHOT_JSON_PATH, "w", encoding="utf-8") as f:
