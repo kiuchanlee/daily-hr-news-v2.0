@@ -313,7 +313,7 @@ function doGet(e) {
         }
         function subText(run) {
           const parts = [];
-          if (run.step) parts.push(`현재 단계: ${run.step.name} (${run.step.index}/${run.step.total})`);
+          if (run.step) parts.push('현재 단계: ' + run.step.name + ' (' + run.step.index + '/' + run.step.total + ')');
           if (run.startedAt) parts.push('시작 ' + run.startedAt);
           if (run.completedAt) parts.push('완료 ' + run.completedAt);
           return parts.join(' · ');
