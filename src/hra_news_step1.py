@@ -7,8 +7,9 @@ import html
 import pandas as pd
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
-from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt
+from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt, MEDIA_PRIORITY_MAP
 from utils.selection_validator import check_novelty_vs_history
+from utils.pipeline_config import MAX_SELECTED
 
 # 도메인 → 한글 언론사명 매핑
 DOMAIN_TO_KOREAN = {
@@ -100,6 +101,22 @@ def main():
             df_final.loc[checked.index, "선정이유"] = checked["선정이유"]
     except Exception as e:
         log_error(f"⚠️ novelty 검증 실패 (선별 결과는 그대로 유지): {e}")
+
+    # ── 6.6 상위 MAX_SELECTED건 캡 ──────────────────
+    # GPT가 너무 많이 선택하면(예: 60건) 매체 신뢰도 점수 기준 상위 MAX_SELECTED건만 "최종선택"을
+    # 유지하고, 나머지는 최종선택을 비워서 step2에서 "제외후보"로 로그되게 한다.
+    # (GPT추천 컬럼은 원래 추천 그대로 남아있어 — 나중에 선별품질로그 비교 기준으로 쓰임)
+    selected_mask = df_final["최종선택"].astype(str).str.strip() == "V"
+    selected_count = int(selected_mask.sum())
+    if selected_count > MAX_SELECTED:
+        sel_df = df_final[selected_mask].copy()
+        sel_df["_score"] = sel_df["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
+        drop_idx = sel_df.sort_values("_score", ascending=False).index[MAX_SELECTED:]
+        df_final.loc[drop_idx, "최종선택"] = ""
+        df_final.loc[drop_idx, "선정이유"] = (
+            df_final.loc[drop_idx, "선정이유"].fillna("").astype(str).str.strip() + " (건수 초과로 자동 제외)"
+        ).str.strip()
+        log_info(f"✂️ GPT 선택 {selected_count}건 → 상위 {MAX_SELECTED}건만 유지 ({len(drop_idx)}건 자동 제외)")
 
     # ── 7. 저장 ───────────────────────────────────
     os.makedirs(today_folder, exist_ok=True)

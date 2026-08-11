@@ -321,8 +321,11 @@ function doGet(e) {
         .badge-success { background:#E3F5E6; color:#1E7B34; }
         .badge-failure { background:#FBEAE9; color:#B3261E; }
         .badge-unknown { background:#EEF1F8; color:#7488A6; }
-        #rerunBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:14px; font-weight:bold;
-                    padding:7px 12px; border-radius:6px; }
+        .statusRight { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+        .inlineBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:12px; font-weight:bold;
+                     padding:5px 9px; border-radius:6px; white-space:nowrap; }
+        .inlineBtn:disabled { opacity:0.5; }
+        .inlineBtnPrimary { background:#2F5597; color:#fff; }
         .card { display:flex; gap:10px; align-items:flex-start; background:#fff; border:1px solid #DCE1EC;
                 border-radius:8px; padding:14px; margin-bottom:10px; max-width:100%; }
         .card input { margin-top:4px; width:22px; height:22px; flex-shrink:0; }
@@ -352,14 +355,23 @@ function doGet(e) {
       <p style="font-size:15px;color:#7488A6; margin-top:0;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
 
       <div class="statusBox" id="statusBox">
-        <div class="statusRow"><span>Job1 (수집)</span><span id="collectBadge" class="badge badge-unknown">확인 중...</span></div>
+        <div class="statusRow">
+          <span>Job1 (수집)</span>
+          <span class="statusRight">
+            <span id="collectBadge" class="badge badge-unknown">확인 중...</span>
+            <button id="rerunBtn" class="inlineBtn" onclick="rerunCollect()">🔄 다시 수집</button>
+          </span>
+        </div>
         <div class="statusSub" id="collectSub"></div>
         <div class="statusSub" id="collectSummary"></div>
-        <div class="statusRow"><span>Job2 (발송)</span><span id="sendBadge" class="badge badge-unknown">확인 중...</span></div>
-        <div class="statusSub" id="sendSub"></div>
-        <div class="statusRow" style="justify-content:flex-end; margin-top:6px;">
-          <button id="rerunBtn" onclick="rerunCollect()">🔄 다시 수집하기</button>
+        <div class="statusRow">
+          <span>Job2 (발송)</span>
+          <span class="statusRight">
+            <span id="sendBadge" class="badge badge-unknown">확인 중...</span>
+            <button id="approveBtnTop" class="inlineBtn inlineBtnPrimary" onclick="submitApproval()">승인 및 발송</button>
+          </span>
         </div>
+        <div class="statusSub" id="sendSub"></div>
       </div>
 
       <form id="approveForm">
@@ -452,13 +464,18 @@ function doGet(e) {
             .rerunCollectAction();
         }
 
+        function setApproveButtonsDisabled(disabled) {
+          document.getElementById('submitBtn').disabled = disabled;
+          document.getElementById('approveBtnTop').disabled = disabled;
+        }
+
         function submitApproval() {
-          document.getElementById('submitBtn').disabled = true;
+          setApproveButtonsDisabled(true);
           document.getElementById('status').innerText = '처리 중입니다...';
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
           google.script.run
             .withSuccessHandler(function(res) {
-              document.getElementById('submitBtn').disabled = false;
+              setApproveButtonsDisabled(false);
               document.getElementById('status').innerText = res.ok
                 ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다. (오늘 이미 발송했다면 스킵될 수 있어요)'
                 : ('❌ 실패: ' + res.error);
@@ -468,7 +485,7 @@ function doGet(e) {
               }
             })
             .withFailureHandler(function(err) {
-              document.getElementById('submitBtn').disabled = false;
+              setApproveButtonsDisabled(false);
               document.getElementById('status').innerText = '❌ 오류: ' + err.message;
             })
             .approveSelection(selected);

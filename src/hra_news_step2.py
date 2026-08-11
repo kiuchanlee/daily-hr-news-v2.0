@@ -1,17 +1,22 @@
 # src/hra_news_step2.py - 본문 수집 + Google Sheets 업로드
-# v2 변경점: 최종선택=V 인 기사만이 아니라, 중복제거를 통과한 후보 전량의 본문을
-#           크롤링하고 Sheet에 업로드한다. (탈락 기사도 나중에 모바일 승인 페이지에서
-#           V로 재선택할 수 있으려면, 그 시점에 본문이 이미 있어야 하기 때문)
+# v2 2차 변경점(2026-08-11): 후보 전량이 아니라 "최종선택=V"(GPT 추천, 최대 MAX_SELECTED건)만
+#           본문을 크롤링하고 SHEET_RAW에 업로드한다. GPT가 추천하지 않은(또는 캡 초과로
+#           빠진) 나머지는 본문 크롤링 없이 SHEET_EXCLUDED 탭에 헤드라인만 로그해둔다.
+#           (트레이드오프: 제외된 기사를 모바일 승인 페이지에서 되살리는 기능은 없어짐 —
+#            SHEET_EXCLUDED 탭에서 수동으로만 확인 가능. 대신 크롤링 비용/시간이 줄어듦.)
 
 import os
+from datetime import datetime
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 from tqdm import tqdm
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
-from utils.google_sheet_utils import upload_to_google_sheet
-from utils.pipeline_config import SHEET_RAW
+from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
+from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED
+
+EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유"]
 
 
 def get_naver_news_body(url: str) -> str:
@@ -28,7 +33,7 @@ def get_naver_news_body(url: str) -> str:
 
 def main():
     log_info("=" * 50)
-    log_info("📰 Step 2 시작: 본문 수집(후보 전량) → Google Sheets 업로드")
+    log_info("📰 Step 2 시작: 본문 수집(GPT 추천분만) → Google Sheets 업로드")
     log_info("=" * 50)
 
     today_folder = get_today_folder()
@@ -47,18 +52,19 @@ def main():
 
     log_info(f"📥 로드 완료: 전체 {len(df)}건")
 
-    # ── 2. 본문 수집: 중복제거 통과한 후보 전량 크롤링 ──
-    # (v1과 달리 최종선택=V 여부와 무관하게 전부 수집한다.
-    #  탈락 기사도 모바일 승인 페이지에서 나중에 V로 되살릴 수 있어야 하므로.)
+    # ── 2. 본문 수집: 최종선택=V(GPT 추천, 최대 MAX_SELECTED건)만 크롤링 ──
     df["본문"] = ""
-
     if "최종선택" in df.columns:
-        selected_count = (df["최종선택"] == "V").sum()
-        log_info(f"🔎 GPT 추천 선택: {selected_count}건 / 전체 후보 {len(df)}건")
-    log_info(f"🔎 본문 수집 대상: 후보 전량 {len(df)}건")
+        selected_mask = df["최종선택"].astype(str).str.strip() == "V"
+    else:
+        selected_mask = pd.Series(True, index=df.index)
+
+    selected_count = int(selected_mask.sum())
+    log_info(f"🔎 본문 수집 대상: GPT 추천분 {selected_count}건 / 전체 후보 {len(df)}건 "
+             f"(제외분 {len(df) - selected_count}건은 크롤링하지 않음)")
 
     bodies = {}
-    for idx, row in tqdm(df.iterrows(), total=len(df), desc="본문 수집"):
+    for idx, row in tqdm(df[selected_mask].iterrows(), total=selected_count, desc="본문 수집"):
         bodies[idx] = get_naver_news_body(str(row["URL"]))
 
     for idx, body in bodies.items():
@@ -66,21 +72,34 @@ def main():
 
     log_info(f"✅ 본문 수집 완료: {len(bodies)}건")
 
-    # ── 3. Google Sheets 업로드: 후보 전량 업로드 ──────
-    # V/빈칸 여부와 무관하게 전부 올려서, 모바일 승인 페이지에서
-    # 사람이 자유롭게 V를 추가/제거할 수 있게 한다.
+    # ── 3. Google Sheets 업로드: GPT 추천분만 ──────
     sheet_id = os.getenv("SHEET_ID")
     if sheet_id:
         try:
-            upload_df = df.drop(columns=["row_id", "중요도"], errors="ignore")
+            upload_df = df[selected_mask].drop(columns=["row_id", "중요도"], errors="ignore")
             upload_to_google_sheet(upload_df, sheet_id, SHEET_RAW)
-            log_info(f"📤 Google Sheets 업로드 완료: {len(upload_df)}건 (후보 전량)")
+            log_info(f"📤 Google Sheets 업로드 완료: {len(upload_df)}건 (GPT 추천분만)")
         except Exception as e:
             log_error(f"❌ 시트 업로드 실패: {e}")
+
+        # ── 3.5 제외후보 로그: GPT가 추천 안 했거나(또는 캡 초과로 제외된) 후보를 가볍게 기록 ──
+        try:
+            excluded_df = df[~selected_mask]
+            if not excluded_df.empty:
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                excl_rows = [
+                    [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
+                     str(r.get("URL", "")), str(r.get("선정이유", "") or "")]
+                    for _, r in excluded_df.iterrows()
+                ]
+                replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows)
+                log_info(f"🗂️ 제외후보 {len(excl_rows)}건 로그 완료 ({SHEET_EXCLUDED} 탭)")
+        except Exception as e:
+            log_error(f"⚠️ 제외후보 로그 실패 (무시하고 계속): {e}")
     else:
         log_error("⚠️ SHEET_ID 환경변수 없음 → 시트 업로드 건너뜀")
 
-    # ── 4. 전체 행(선택+탈락) CSV 저장 ──────────────
+    # ── 4. 전체 행(선택+제외) CSV 저장 (로컬 디버깅/재실행용) ──
     df.to_csv(output_file, index=False, encoding="utf-8-sig")
     log_info(f"✅ Step 2 완료: 전체 {len(df)}건 저장 → {output_file}")
     log_info("=" * 50)
