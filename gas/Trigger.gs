@@ -346,11 +346,10 @@ function approveSelection(selectedRows) {
       sheet.getRange(row, selectedCol).setValue(rowsSet.has(row) ? 'V' : '');
     }
 
-    if (alreadySentToday_()) {
-      return { ok: false, error: '오늘 이미 발송했습니다. (재발송은 GitHub Actions에서 force 옵션으로)' };
-    }
-
-    triggerGithubWorkflow_('send.yml', { dry_run: 'false', force: 'false' });
+    // "승인 및 발송"은 사람이 직접 누르는 명시적 행동이므로, 오늘 이미 발송했더라도
+    // 항상 강제로 재발송한다 (force: true). 자동 18:00 폴백(runSendFallback)은
+    // 중복발송 방지를 그대로 유지한다.
+    triggerGithubWorkflow_('send.yml', { dry_run: 'false', force: 'true' });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err) };
