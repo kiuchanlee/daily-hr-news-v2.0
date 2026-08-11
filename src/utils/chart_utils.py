@@ -46,15 +46,27 @@ def _fetch_history(range_a1: str):
 
 
 def _render_line_chart(dates, values, title: str) -> bytes:
+    # title은 이미지에 안 그림 — 헤드리스 리눅스 러너엔 한글 폰트가 없어서 깨진 글자(□□□)로
+    # 나오는데, 어차피 HTML 쪽(build_chart_grid_html)에 차트명이 이미 표시되므로 생략해도 무방.
     import matplotlib
     matplotlib.use("Agg")  # GitHub Actions 등 헤드리스 환경용
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-    fig, ax = plt.subplots(figsize=(4, 2.4), dpi=150)
-    ax.plot(dates, values, color="#2F5597", linewidth=1.8)
-    ax.set_title(title, fontsize=10)
-    ax.tick_params(axis="x", labelsize=6, rotation=45)
-    ax.tick_params(axis="y", labelsize=7)
+    fig, ax = plt.subplots(figsize=(4.4, 2.8), dpi=150)
+
+    x_idx = list(range(len(dates)))
+    ax.plot(x_idx, values, color="#2F5597", linewidth=1.8, marker="o", markersize=3.5)
+
+    # x축 라벨이 많으면 겹치므로, 최대 6~7개 정도만 남기고 나머지는 숨김
+    step = max(1, len(dates) // 6)
+    tick_idx = x_idx[::step]
+    ax.set_xticks(tick_idx)
+    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
+
+    ax.tick_params(axis="y", labelsize=14)
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
     fig.tight_layout()
 
     buf = io.BytesIO()
