@@ -4,11 +4,17 @@
  * 역할:
  *  1) 매일 15:00 KST 시간기반 트리거 → GitHub의 "collect" 워크플로우를 깨움 (수집 시작)
  *  2) 모바일에서 여는 승인 웹페이지 서빙 (doGet) — 후보 기사 체크박스로 재선택
- *  3) "승인 및 발송" 제출(doPost) → Sheet에 최종선택 반영 + GitHub "send" 워크플로우 호출
+ *  3) "승인 및 발송" 클릭 → Sheet에 최종선택 반영 + GitHub "send" 워크플로우 호출
  *     매일 18:00 KST까지 사람이 승인하지 않으면, 시간기반 트리거가 동일한 로직을
  *     자동으로 한 번 더 실행 (현재 Sheet 상태 그대로 발송 확정)
  *  4) 승인 페이지에서 "다시 수집하기" 버튼으로 collect.yml을 재실행 가능
  *  5) 승인 페이지에 collect/send 워크플로우의 최근 실행 상태(진행중/성공/실패) 표시
+ *
+ * 클라이언트 ↔ 서버 통신은 fetch()가 아니라 google.script.run을 쓴다.
+ * (HtmlService 웹앱은 script.googleusercontent.com 샌드박스 iframe에서 열리기 때문에,
+ *  fetch()로 자기 자신의 exec URL을 호출하면 크로스 오리진으로 취급되어 브라우저가
+ *  막아버리는 경우가 많다 — "Failed to fetch". google.script.run은 iframe 내부에서
+ *  동작하도록 설계된 공식 API라 이 문제가 없다.)
  *
  * 사전 준비 (스크립트 속성에 설정 — 프로젝트 설정 > 스크립트 속성):
  *   GITHUB_TOKEN   : repo + workflow 권한이 있는 GitHub Personal Access Token
@@ -113,7 +119,7 @@ function runSendFallback() {
 }
 
 // ─────────────────────────────────────────────
-// 모바일 승인 웹페이지 (doGet / doPost)
+// 모바일 승인 웹페이지 (doGet) + google.script.run으로 호출되는 서버 함수들
 // ─────────────────────────────────────────────
 
 function checkApprovalToken_(e) {
@@ -145,7 +151,7 @@ function readCandidates_() {
   };
 
   const rows = values.map((row, i) => ({
-    sheetRow: RAW_HEADER_ROW + 1 + i,  // doPost에서 다시 쓸 때 필요
+    sheetRow: RAW_HEADER_ROW + 1 + i,  // approveSelection에서 다시 쓸 때 필요
     headline: row[col.headline],
     summary: row[col.summary],
     source: row[col.source],
@@ -162,11 +168,6 @@ function readCandidates_() {
 function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
-  const token = e.parameter.token;
-  // 브라우저가 실제로 보고 있는 주소(script.googleusercontent.com 샌드박스 등)가
-  // 배포된 exec 주소와 다를 수 있어서, window.location 대신 스크립트가 스스로
-  // 정확한 exec URL을 알아내 클라이언트에 내려준다 (그래야 doPost 호출이 제대로 감).
-  const webAppUrl = ScriptApp.getService().getUrl();
 
   const itemsHtml = rows.map(r => `
     <label class="card">
@@ -229,9 +230,6 @@ function doGet(e) {
       </form>
       <div id="status"></div>
       <script>
-        const TOKEN = '${token}';
-        const BASE_URL = '${webAppUrl}' + '?token=' + TOKEN;
-
         function badgeClass(status, conclusion) {
           if (status === 'in_progress' || status === 'queued') return 'badge-progress';
           if (status === 'completed' && conclusion === 'success') return 'badge-success';
@@ -248,59 +246,56 @@ function doGet(e) {
         }
 
         function refreshStatus() {
-          fetch(BASE_URL, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ action: 'status' })
-          }).then(r => r.json()).then(res => {
-            if (!res.ok) return;
-            const c = res.collect, s = res.send;
-            const cb = document.getElementById('collectBadge');
-            const sb = document.getElementById('sendBadge');
-            cb.className = 'badge ' + badgeClass(c.status, c.conclusion);
-            cb.innerText = badgeText(c.status, c.conclusion);
-            sb.className = 'badge ' + badgeClass(s.status, s.conclusion);
-            sb.innerText = badgeText(s.status, s.conclusion);
-            const anyRunning = c.status === 'in_progress' || c.status === 'queued'
-                             || s.status === 'in_progress' || s.status === 'queued';
-            if (anyRunning) setTimeout(refreshStatus, 15000);
-          }).catch(() => {});
+          google.script.run
+            .withSuccessHandler(function(res) {
+              if (!res || !res.ok) return;
+              const c = res.collect, s = res.send;
+              const cb = document.getElementById('collectBadge');
+              const sb = document.getElementById('sendBadge');
+              cb.className = 'badge ' + badgeClass(c.status, c.conclusion);
+              cb.innerText = badgeText(c.status, c.conclusion);
+              sb.className = 'badge ' + badgeClass(s.status, s.conclusion);
+              sb.innerText = badgeText(s.status, s.conclusion);
+              const anyRunning = c.status === 'in_progress' || c.status === 'queued'
+                               || s.status === 'in_progress' || s.status === 'queued';
+              if (anyRunning) setTimeout(refreshStatus, 15000);
+            })
+            .withFailureHandler(function() {})
+            .getStatusAction();
         }
         refreshStatus();
 
         function rerunCollect() {
           if (!confirm('수집 파이프라인을 다시 실행할까요? (몇 분 정도 걸립니다)')) return;
           document.getElementById('rerunBtn').disabled = true;
-          fetch(BASE_URL, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ action: 'rerun_collect' })
-          }).then(r => r.json()).then(res => {
-            document.getElementById('rerunBtn').disabled = false;
-            alert(res.ok ? '수집을 다시 시작했습니다. 잠시 후 새로고침해서 확인해주세요.' : ('실패: ' + res.error));
-            if (res.ok) refreshStatus();
-          }).catch(err => {
-            document.getElementById('rerunBtn').disabled = false;
-            alert('오류: ' + err);
-          });
+          google.script.run
+            .withSuccessHandler(function(res) {
+              document.getElementById('rerunBtn').disabled = false;
+              alert(res.ok ? '수집을 다시 시작했습니다. 잠시 후 새로고침해서 확인해주세요.' : ('실패: ' + res.error));
+              if (res.ok) refreshStatus();
+            })
+            .withFailureHandler(function(err) {
+              document.getElementById('rerunBtn').disabled = false;
+              alert('오류: ' + err.message);
+            })
+            .rerunCollectAction();
         }
 
         function submitApproval() {
           document.getElementById('submitBtn').disabled = true;
           document.getElementById('status').innerText = '처리 중입니다...';
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
-          fetch(BASE_URL, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ action: 'approve', selectedRows: selected })
-          }).then(r => r.json()).then(res => {
-            document.getElementById('status').innerText = res.ok
-              ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다.'
-              : ('❌ 실패: ' + res.error);
-            if (res.ok) refreshStatus();
-          }).catch(err => {
-            document.getElementById('status').innerText = '❌ 오류: ' + err;
-          });
+          google.script.run
+            .withSuccessHandler(function(res) {
+              document.getElementById('status').innerText = res.ok
+                ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다.'
+                : ('❌ 실패: ' + res.error);
+              if (res.ok) refreshStatus();
+            })
+            .withFailureHandler(function(err) {
+              document.getElementById('status').innerText = '❌ 오류: ' + err.message;
+            })
+            .approveSelection(selected);
         }
       </script>
     </body>
@@ -309,28 +304,29 @@ function doGet(e) {
   return HtmlService.createHtmlOutput(html).setTitle('HR 뉴스 승인');
 }
 
-/** 모바일 페이지에서의 모든 액션(승인/재수집/상태조회)을 처리. */
-function doPost(e) {
+/** google.script.run으로 호출: 최신 Job1/Job2 상태 조회. */
+function getStatusAction() {
   try {
-    checkApprovalToken_(e);
-    const body = JSON.parse(e.postData.contents);
-    const action = body.action || 'approve';  // 이전 버전과의 하위호환: action 없으면 approve로 취급
+    return { ok: true, collect: getLatestRun_('collect.yml'), send: getLatestRun_('send.yml') };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
 
-    if (action === 'status') {
-      return jsonOutput_({
-        ok: true,
-        collect: getLatestRun_('collect.yml'),
-        send: getLatestRun_('send.yml'),
-      });
-    }
+/** google.script.run으로 호출: collect.yml 재실행. */
+function rerunCollectAction() {
+  try {
+    triggerGithubWorkflow_('collect.yml', null);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
 
-    if (action === 'rerun_collect') {
-      triggerGithubWorkflow_('collect.yml', null);
-      return jsonOutput_({ ok: true });
-    }
-
-    // action === 'approve'
-    const selectedRows = new Set((body.selectedRows || []).map(Number));
+/** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거. */
+function approveSelection(selectedRows) {
+  try {
+    const rowsSet = new Set((selectedRows || []).map(Number));
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = ss.getSheetByName(SHEET_RAW);
@@ -339,22 +335,18 @@ function doPost(e) {
     const lastRow = sheet.getLastRow();
 
     for (let row = RAW_HEADER_ROW + 1; row <= lastRow; row++) {
-      sheet.getRange(row, selectedCol).setValue(selectedRows.has(row) ? 'V' : '');
+      sheet.getRange(row, selectedCol).setValue(rowsSet.has(row) ? 'V' : '');
     }
 
     if (alreadySentToday_()) {
-      return jsonOutput_({ ok: false, error: '오늘 이미 발송했습니다. (재발송은 GitHub Actions에서 force 옵션으로)' });
+      return { ok: false, error: '오늘 이미 발송했습니다. (재발송은 GitHub Actions에서 force 옵션으로)' };
     }
 
     triggerGithubWorkflow_('send.yml', { dry_run: 'false', force: 'false' });
-    return jsonOutput_({ ok: true });
+    return { ok: true };
   } catch (err) {
-    return jsonOutput_({ ok: false, error: String(err) });
+    return { ok: false, error: String(err) };
   }
-}
-
-function jsonOutput_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
 function escapeHtml_(s) {
