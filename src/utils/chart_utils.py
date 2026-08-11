@@ -1,64 +1,60 @@
 # src/utils/chart_utils.py
 # GAS의 markettable.gs 중 차트 부분(getChartInlineImages_)을 matplotlib로 대체.
 #
-# 데이터 소스: "금융시장" 시트가 아니라 별도의 "차트" 시트(SHEET_CHART)에 있음.
-# 구조: 삼성화재/원달러환율/KOSPI/S&P500이 각각 (Date, Close) 2열씩, A~H열에 순서대로 나열됨
-# (헤더가 1행, 데이터는 2행부터). 원본은 이 시트를 GOOGLEFINANCE 수식으로 채워서 유지했음 —
-# 새 테스트 Sheet에도 동일한 수식(또는 값)을 채워야 차트가 그려짐. 데이터가 비어 있으면
-# 조용히 빈 dict를 반환하므로(에러 아님), 이메일에는 해당 차트 섹션만 생략됨.
+# 데이터 소스: Google Sheet의 "차트" 탭(GOOGLEFINANCE)이 KOSPI/S&P500에서 간헐적으로
+# 빈 값/#N/A를 반환하는 문제가 있어(세 가지 다른 조회 방식으로 확인해도 재현됨),
+# yfinance(Yahoo Finance)를 직접 호출하는 방식으로 교체했다. 우리 코드가 재시도를
+# 직접 제어할 수 있고, Sheet 서식/수식 상태에 의존하지 않는다.
+# 개별 티커가 실패해도 그 차트만 조용히 생략하고(에러 아님) 나머지는 정상 발송됨.
 
 import io
-from utils.pipeline_config import CHART_NAMES, SHEET_ID, SHEET_CHART
-from utils.google_sheet_utils import gc
-from utils.logger import log_error
+import time
+from utils.pipeline_config import CHART_NAMES
+from utils.logger import log_error, log_info
 
-# CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘, "차트" 시트 안에서의
-# (날짜열, 종가열) 0-based 컬럼 인덱스. A=0,B=1,C=2,D=3,E=4,F=5,G=6,H=7.
-CHART_COLUMNS = {
-    "삼성화재 주가": (0, 1),
-    "원/달러 환율": (2, 3),
-    "KOSPI": (4, 5),
-    "S&P500": (6, 7),
+# CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘 yfinance 티커.
+# 한국 거래소 종목/지수는 .KS 접미사(개별종목) 또는 ^접두사(지수)로 조회.
+CHART_TICKERS = {
+    "삼성화재 주가": "000810.KS",
+    "원/달러 환율": "KRW=X",
+    "KOSPI": "^KS11",
+    "S&P500": "^GSPC",
 }
-DATA_START_ROW = 3  # 1행: 계열명(삼성화재/환율/kospi/snp), 2행: Date/Close 헤더, 3행부터 실데이터
+HISTORY_PERIOD = "2mo"  # 최근 약 2개월치 (차트에 표시할 만큼 충분)
+MAX_RETRIES = 2
 
 
-def _is_numeric(s) -> bool:
-    try:
-        float(str(s).replace(",", ""))
-        return True
-    except ValueError:
-        return False
+def _fetch_ticker_history(ticker: str):
+    """yfinance로 (날짜문자열, 종가) 리스트를 가져온다. 일시적 오류에 대비해 짧게 재시도."""
+    import yfinance as yf
+
+    last_error = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            hist = yf.Ticker(ticker).history(period=HISTORY_PERIOD)
+            if hist is None or hist.empty:
+                raise ValueError("빈 응답")
+            # %-m/%-d 같은 플랫폼 종속 strftime 플래그 대신 직접 조립 (Windows에서도 동일하게 동작)
+            rows = [
+                (f"{idx.month}/{idx.day}" if hasattr(idx, "month") else str(idx), float(close))
+                for idx, close in hist["Close"].items()
+            ]
+            return rows
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES:
+                time.sleep(2)
+    log_error(f"⚠️ yfinance 조회 실패({ticker}), {MAX_RETRIES}회 재시도 후 포기: {last_error}")
+    return None
 
 
 def _fetch_all_histories() -> dict:
-    """'차트' 시트 전체를 한 번에 통째로 읽어서(get_all_values), Python에서 직접
-    열 위치로 잘라낸다. range별로 따로/batch_get으로 조회했을 때 일부만 빈 값이
-    돌아오는 문제가 있어서, 가장 단순하고 예측 가능한 방식으로 바꿈."""
-    from utils.logger import log_info
-
-    try:
-        sheet = gc.open_by_key(SHEET_ID)
-        worksheet = sheet.worksheet(SHEET_CHART)
-        grid = worksheet.get_all_values()
-    except Exception as e:
-        log_error(f"⚠️ 차트 히스토리 데이터 조회 실패: {e}")
-        return {}
-
-    # 진단용: 실제로 뭘 읽어왔는지 그대로 로그에 남김 (원인 파악 후 제거해도 됨)
-    log_info(f"🔍 [디버그] '{SHEET_CHART}' 시트 총 {len(grid)}행 로드됨. 1~5행 원본: {grid[:5]}")
-
-    data_rows = grid[DATA_START_ROW - 1:]  # 3행부터 (0-based 인덱스 2부터)
     histories = {}
-    for name, (date_col, close_col) in CHART_COLUMNS.items():
-        rows = []
-        for row in data_rows:
-            if len(row) <= close_col:
-                continue
-            date_v, close_v = row[date_col], row[close_col]
-            if str(date_v).strip() and _is_numeric(close_v):
-                rows.append([date_v, close_v])
-        histories[name] = rows or None
+    for name, ticker in CHART_TICKERS.items():
+        rows = _fetch_ticker_history(ticker)
+        histories[name] = rows
+        if rows:
+            log_info(f"✅ 히스토리 조회 완료({name}/{ticker}): {len(rows)}개 포인트")
     return histories
 
 
@@ -132,19 +128,16 @@ def _render_line_chart(dates, values, title: str) -> bytes:
 
 def get_chart_inline_images() -> dict:
     """반환: {"chartImage0": bytes, "chartImage1": bytes, ...}. 데이터 없으면 빈 dict."""
-    from utils.logger import log_info
-
     histories = _fetch_all_histories()
     images = {}
     for i, name in enumerate(CHART_NAMES):
         rows = histories.get(name)
         if not rows:
-            col = CHART_COLUMNS.get(name)
-            log_info(f"ℹ️ 차트 데이터 없음({name}) → 이 차트는 건너뜀 (열 인덱스: {col})")
+            log_info(f"ℹ️ 차트 데이터 없음({name}) → 이 차트는 건너뜀 ({CHART_TICKERS.get(name)})")
             continue
         try:
             dates = [r[0] for r in rows]
-            values = [float(str(r[1]).replace(",", "")) for r in rows]
+            values = [r[1] for r in rows]
             images[f"chartImage{i}"] = _render_line_chart(dates, values, name)
             log_info(f"✅ 차트 생성 완료({name}): {len(values)}개 포인트")
         except Exception as e:

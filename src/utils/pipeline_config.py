@@ -8,7 +8,9 @@ import re
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_RAW = os.getenv("SHEET_RAW", "네이버API(첨부파일용)")   # 후보 전량 + 최종선택 컬럼
 SHEET_MARKET = os.getenv("SHEET_MARKET", "금융시장")           # 당일 시세 스냅샷 (타일용)
-SHEET_CHART = os.getenv("SHEET_CHART", "차트")                 # 시계열 히스토리 (차트용, 별도 탭)
+SHEET_CHART = os.getenv("SHEET_CHART", "차트")                 # (더 이상 차트에 안 쓰임 — chart_utils.py가
+                                                                #  이제 yfinance로 직접 조회. GAS 등 다른
+                                                                #  용도로 참조할 경우를 위해 상수는 남겨둠)
 SHEET_HISTORY = os.getenv("SHEET_HISTORY", "발송이력")        # 매일 승인분 아카이브 (신규 탭)
 
 RAW_HEADER_ROW = 3  # 기존 시트 레이아웃과 동일 (헤더가 3행에 있음)

@@ -24,11 +24,13 @@ GAS는 "트리거 알람 + 모바일 승인 웹페이지" 역할만 남고, 나�
         │ GitHub workflow_dispatch (send.yml)
         ▼
 [GitHub Actions: 발송 파이프라인]
-  Sheet 읽기(V만) → 요약(신규만 GPT) → 정렬 → 인트로문단 → (차트*) → SMTP 발송
+  Sheet 읽기(V만) → 요약(신규만 GPT) → 정렬 → 인트로문단 → 차트(yfinance) → SMTP 발송
   → 발송이력 Sheet 탭에 기록 + data/fewshot_examples.json 자동 갱신(60일 롤링)
 ```
-\* 차트 섹션은 현재 비활성화 상태 (`utils/chart_utils.py` 상단 설명 참고 — 금융시장 시트의
-   시계열 히스토리 range를 아직 확인 못해서 matplotlib 렌더링에 필요한 데이터 소스가 비어있음).
+차트(삼성화재 주가/원달러환율/KOSPI/S&P500)는 Google Sheet가 아니라 `yfinance` 라이브러리로
+직접 조회한다 (`utils/chart_utils.py`). 원래 Sheet의 "차트" 탭(GOOGLEFINANCE 수식)으로 시도했으나
+KOSPI/S&P500 계열에서 간헐적으로 빈 값이 반환되는 문제가 있어 교체함 — "차트" 탭은 더 이상
+쓰이지 않는다 (지워도 무방, 참고용으로 남겨둬도 무방).
 
 ## 설정이 필요한 것
 
@@ -80,9 +82,8 @@ python src/hra_news_step3_send.py --force     # 오늘 이미 발송했어도 �
 `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`, `OPENAI_API_KEY`, `SHEET_ID`,
 `EMAIL_RECIPIENTS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER`
 
-## 알려진 미완성 항목
-- **차트**: `utils/chart_utils.py`의 `MARKET_HISTORY_RANGES`가 비어있음. 금융시장 시트에서
-  4개 지표(삼성화재 주가/원달러 환율/KOSPI/S&P500)의 시계열 히스토리가 어느 range에 있는지
-  확인 후 채우고 `pipeline_config.ENABLE_CHARTS = True`로 바꾸면 활성화됨.
+## 알려진 이슈
 - Sheet 구조가 기존과 조금이라도 다르면 (컬럼명 등) `pipeline_config.py`/각 utils 파일의
   컬럼명 참조를 맞춰야 함 — 실제 복사한 Sheet로 첫 실행 시 확인 필요.
+- 차트는 `yfinance`(Yahoo Finance)로 조회하므로 GitHub Actions 러너가 Yahoo에 접근 가능해야
+  함 (일반적으로 문제 없음). 개별 티커 조회가 실패해도 그 차트만 생략되고 나머지는 정상 발송됨.

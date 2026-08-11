@@ -20,6 +20,9 @@ google-auth-oauthlib
 google-auth-httplib2
 google-api-python-client
 
+# 차트용 시계열 데이터 (GOOGLEFINANCE 대체 — 간헐적 #N/A 문제 회피)
+yfinance
+
 # 기타
 tqdm
 matplotlib
