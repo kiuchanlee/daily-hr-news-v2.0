@@ -282,9 +282,15 @@ function doGet(e) {
     <label class="card">
       <input type="checkbox" name="sel" value="${r.sheetRow}" ${r.selected ? 'checked' : ''}>
       <div class="card-body">
-        <div class="headline">${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
-        <div class="meta">${escapeHtml_(r.source)} · ${escapeHtml_(r.date)}</div>
-        <div class="reason">${escapeHtml_(r.reason || '')}</div>
+        <div class="headlineRow">
+          <div class="headline">${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
+          <div class="meta">
+            <div class="metaSource">${escapeHtml_(r.source)}</div>
+            <div class="metaDate">${escapeHtml_(r.date)}</div>
+          </div>
+        </div>
+        ${r.summary ? `<div class="preview">${escapeHtml_(r.summary)}</div>` : ''}
+        ${r.reason ? `<div class="reasonBox"><div class="reasonLabel">💡 선정 이유</div>${escapeHtml_(r.reason)}</div>` : ''}
         <a href="${escapeHtml_(r.url)}" target="_blank" class="link">기사 보기 →</a>
       </div>
     </label>
@@ -321,10 +327,20 @@ function doGet(e) {
                 border-radius:8px; padding:14px; margin-bottom:10px; max-width:100%; }
         .card input { margin-top:4px; width:22px; height:22px; flex-shrink:0; }
         .card-body { min-width:0; flex:1; }
-        .headline { font-weight:bold; font-size:18px; color:#0A1F44; word-break:break-word; overflow-wrap:break-word; }
-        .meta { font-size:14px; color:#7488A6; margin-top:4px; word-break:break-word; }
-        .reason { font-size:14px; color:#4B5768; margin-top:8px; word-break:break-word; overflow-wrap:break-word; }
-        .link { font-size:14px; color:#2F5597; text-decoration:none; word-break:break-all; }
+        .headlineRow { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+        .headline { font-weight:bold; font-size:18px; color:#0A1F44; word-break:break-word;
+                    overflow-wrap:break-word; flex:1; min-width:0; }
+        .meta { flex-shrink:0; text-align:right; white-space:nowrap; }
+        .metaSource { font-size:13px; font-weight:bold; color:#4B5768; }
+        .metaDate { font-size:12px; color:#9AA3B5; margin-top:2px; }
+        .preview { font-size:13.5px; color:#9AA3B5; margin-top:6px; line-height:1.5;
+                   word-break:break-word; overflow-wrap:break-word;
+                   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+        .reasonBox { background:#EAF1FE; border-radius:6px; padding:8px 10px; margin-top:8px;
+                     font-size:13.5px; color:#2F5597; word-break:break-word; overflow-wrap:break-word; }
+        .reasonLabel { font-weight:bold; font-size:12px; margin-bottom:2px; }
+        .link { font-size:14px; color:#2F5597; text-decoration:none; word-break:break-all;
+                display:block; margin-top:8px; }
         #submitBtn { position:sticky; bottom:12px; width:100%; padding:18px; font-size:18px; font-weight:bold;
                      color:#fff; background:#2F5597; border:none; border-radius:8px; margin-top:12px; }
         #status { text-align:center; margin-top:10px; font-size:15px; color:#4B5768; word-break:break-word; }
