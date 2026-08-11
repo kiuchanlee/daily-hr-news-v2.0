@@ -45,8 +45,14 @@ jobs:
           echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
           echo "APPROVAL_PAGE_URL=${{ secrets.APPROVAL_PAGE_URL }}" >> "$GITHUB_ENV"
 
-      - name: Run 수집 파이프라인 (step0 -> step1 -> step2)
-        run: python src/main_pipeline.py
+      - name: 1/3 네이버 뉴스 수집
+        run: python src/hra_news_step0.py
+
+      - name: 2/3 중복제거 + GPT 선별
+        run: python src/hra_news_step1.py
+
+      - name: 3/3 본문 크롤링 + Sheet 업로드
+        run: python src/hra_news_step2.py
 
       - name: 후보 준비완료 알림 메일 발송
         if: success()
