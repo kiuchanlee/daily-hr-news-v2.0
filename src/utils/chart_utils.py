@@ -1,26 +1,24 @@
 # src/utils/chart_utils.py
-# GAS의 markettable.gs 중 차트 부분(getChartInlineImages_)을 matplotlib로 대체하기 위한 모듈.
+# GAS의 markettable.gs 중 차트 부분(getChartInlineImages_)을 matplotlib로 대체.
 #
-# ⚠️ 미완성 상태: "금융시장" 시트에서 어느 range가 4개 차트(삼성화재 주가/원달러 환율/
-#   KOSPI/S&P500)의 시계열 히스토리 데이터인지 아직 확인하지 못했다. GAS 원본은 시트에
-#   이미 그려진 차트 객체를 이미지로 캡처했을 뿐, 그 차트가 참조하는 원본 데이터 range는
-#   이 코드만 봐서는 알 수 없었다.
-#
-# 사용법: MARKET_HISTORY_RANGES를 실제 시트 구조에 맞게 채운 뒤,
-#         pipeline_config.ENABLE_CHARTS = True 로 바꾸면 활성화된다.
-#         (values: [(날짜, 값), ...] 형태의 gspread range를 반환한다고 가정)
+# 데이터 소스: "금융시장" 시트가 아니라 별도의 "차트" 시트(SHEET_CHART)에 있음.
+# 구조: 삼성화재/원달러환율/KOSPI/S&P500이 각각 (Date, Close) 2열씩, A~H열에 순서대로 나열됨
+# (헤더가 1행, 데이터는 2행부터). 원본은 이 시트를 GOOGLEFINANCE 수식으로 채워서 유지했음 —
+# 새 테스트 Sheet에도 동일한 수식(또는 값)을 채워야 차트가 그려짐. 데이터가 비어 있으면
+# 조용히 빈 dict를 반환하므로(에러 아님), 이메일에는 해당 차트 섹션만 생략됨.
 
 import io
-from utils.pipeline_config import CHART_NAMES, SHEET_ID, SHEET_MARKET
+from utils.pipeline_config import CHART_NAMES, SHEET_ID, SHEET_CHART
 from utils.google_sheet_utils import gc
 from utils.logger import log_error
 
-# 예시 placeholder — 실제 시트에서 시계열이 있는 range로 교체 필요
+# CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘 A1 range.
+# 200행이면 넉넉히 몇 달치 — 실제 데이터가 더 적으면 빈 셀은 자동으로 걸러냄.
 MARKET_HISTORY_RANGES = {
-    "삼성화재 주가": None,
-    "원/달러 환율": None,
-    "KOSPI": None,
-    "S&P500": None,
+    "삼성화재 주가": "A2:B200",
+    "원/달러 환율": "C2:D200",
+    "KOSPI": "E2:F200",
+    "S&P500": "G2:H200",
 }
 
 
@@ -29,11 +27,15 @@ def _fetch_history(range_a1: str):
         return None
     try:
         sheet = gc.open_by_key(SHEET_ID)
-        worksheet = sheet.worksheet(SHEET_MARKET)
-        return worksheet.get(range_a1)
+        worksheet = sheet.worksheet(SHEET_CHART)
+        rows = worksheet.get(range_a1)
     except Exception as e:
         log_error(f"⚠️ 차트 히스토리 데이터 조회 실패({range_a1}): {e}")
         return None
+
+    # 빈 셀/짝 안 맞는 행 제거 (날짜·종가 둘 다 있는 행만 사용)
+    cleaned = [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and str(r[1]).strip()]
+    return cleaned or None
 
 
 def _render_line_chart(dates, values, title: str) -> bytes:
@@ -64,7 +66,7 @@ def get_chart_inline_images() -> dict:
             continue
         try:
             dates = [r[0] for r in rows]
-            values = [float(r[1]) for r in rows]
+            values = [float(str(r[1]).replace(",", "")) for r in rows]
             images[f"chartImage{i}"] = _render_line_chart(dates, values, name)
         except Exception as e:
             log_error(f"⚠️ 차트 생성 실패({name}): {e}")

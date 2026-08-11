@@ -7,7 +7,8 @@ import re
 
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_RAW = os.getenv("SHEET_RAW", "네이버API(첨부파일용)")   # 후보 전량 + 최종선택 컬럼
-SHEET_MARKET = os.getenv("SHEET_MARKET", "금융시장")
+SHEET_MARKET = os.getenv("SHEET_MARKET", "금융시장")           # 당일 시세 스냅샷 (타일용)
+SHEET_CHART = os.getenv("SHEET_CHART", "차트")                 # 시계열 히스토리 (차트용, 별도 탭)
 SHEET_HISTORY = os.getenv("SHEET_HISTORY", "발송이력")        # 매일 승인분 아카이브 (신규 탭)
 
 RAW_HEADER_ROW = 3  # 기존 시트 레이아웃과 동일 (헤더가 3행에 있음)
@@ -18,10 +19,9 @@ EMAIL_WIDTH = 640
 # 요약/인트로 문단 생성에 쓰는 모델. GAS에서 이미 쓰고 있던 값과 동일하게 유지.
 SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL", "gpt-5.4-mini")
 
-# 차트는 아직 데이터 소스(금융시장 시트의 어느 range가 시계열 히스토리인지)를
-# 확인하지 못해 v2 1차 버전에서는 비활성화. 값을 확인한 뒤 True로 바꾸고
-# chart_utils.MARKET_HISTORY_RANGES를 채우면 활성화됨.
-ENABLE_CHARTS = False
+# 차트 데이터는 "금융시장"(당일 스냅샷)이 아니라 별도의 "차트" 시트에 있음 — 삼성화재/환율/
+# KOSPI/S&P500 각각 (Date, Close) 2열씩 A~H열에 나열된 구조 (chart_utils.MARKET_HISTORY_RANGES 참고).
+ENABLE_CHARTS = True
 CHART_NAMES = ["삼성화재 주가", "원/달러 환율", "KOSPI", "S&P500"]
 
 COLORS = {
