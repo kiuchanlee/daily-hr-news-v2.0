@@ -140,8 +140,40 @@ function getLatestRun_(workflowFileName) {
   return result;
 }
 
+/** 오늘 자동수집 완료 여부 / 수동 실행 횟수를 스크립트 속성에 기록 (날짜 바뀌면 자동 초기화).
+ *  GitHub API로는 실행이 자동 트리거인지 수동 클릭인지 구분할 수 없어서, 트리거하는
+ *  GAS 쪽에서 직접 집계한다. */
+function markCollectRun_(source) {
+  const props = PropertiesService.getScriptProperties();
+  const todayStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (props.getProperty('COLLECT_TRACK_DATE') !== todayStr) {
+    props.setProperty('COLLECT_TRACK_DATE', todayStr);
+    props.setProperty('COLLECT_AUTO_DONE', 'false');
+    props.setProperty('COLLECT_MANUAL_COUNT', '0');
+  }
+  if (source === 'auto') {
+    props.setProperty('COLLECT_AUTO_DONE', 'true');
+  } else {
+    const count = parseInt(props.getProperty('COLLECT_MANUAL_COUNT') || '0', 10) + 1;
+    props.setProperty('COLLECT_MANUAL_COUNT', String(count));
+  }
+}
+
+function getCollectRunSummary_() {
+  const props = PropertiesService.getScriptProperties();
+  const todayStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (props.getProperty('COLLECT_TRACK_DATE') !== todayStr) {
+    return { autoDone: false, manualCount: 0 };
+  }
+  return {
+    autoDone: props.getProperty('COLLECT_AUTO_DONE') === 'true',
+    manualCount: parseInt(props.getProperty('COLLECT_MANUAL_COUNT') || '0', 10),
+  };
+}
+
 /** 매일 15:00 KST — 시간기반 트리거로 등록해서 쓴다. */
 function runCollectTrigger() {
+  markCollectRun_('auto');
   triggerGithubWorkflow_('collect.yml', null);
 }
 
@@ -180,6 +212,16 @@ function checkApprovalToken_(e) {
 /** Sheet에서 읽은 날짜 셀 값을 'yyyy-MM-dd'로 통일. Sheets가 문자열을 날짜 타입으로 자동 인식해서
  *  getValues()가 JS Date 객체를 돌려주는 경우, 그걸 그대로 문자열로 찍으면
  *  "Mon Aug 10 2026 00:00:00 GMT+0900 ..." 같은 의미없는 값이 되는 문제를 방지. */
+const DAY_NAMES_KOR_ = ['', '월', '화', '수', '목', '금', '토', '일'];  // index 1(월)~7(일), ISO 요일
+
+function todayLabelKor_() {
+  const tz = Session.getScriptTimeZone();
+  const now = new Date();
+  const datePart = Utilities.formatDate(now, tz, 'yyyy년 M월 d일');
+  const isoDay = parseInt(Utilities.formatDate(now, tz, 'u'), 10);  // 1=월 ... 7=일
+  return `${datePart} (${DAY_NAMES_KOR_[isoDay]})`;
+}
+
 function formatDateCell_(v) {
   if (v instanceof Date) {
     return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
@@ -225,6 +267,7 @@ function readCandidates_() {
 function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
+  const todayLabel = todayLabelKor_();
 
   const itemsHtml = rows.map(r => `
     <label class="card">
@@ -243,44 +286,50 @@ function doGet(e) {
     <html>
     <head>
       <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+      <meta name="apple-mobile-web-app-capable" content="yes">
+      <meta name="apple-mobile-web-app-title" content="HR 뉴스 승인">
+      <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
       <title>HR 뉴스 승인</title>
       <style>
         * { box-sizing: border-box; }
         html, body { margin:0; width:100%; max-width:100%; overflow-x:hidden; }
-        body { font-family: -apple-system, 'Malgun Gothic', sans-serif; padding:16px; background:#F5F7FA; }
-        h1 { font-size:18px; color:#0A1F44; margin-bottom:4px; }
-        .statusBox { background:#fff; border:1px solid #DCE1EC; border-radius:8px; padding:10px 12px;
-                     margin-bottom:14px; font-size:12.5px; color:#4B5768; }
-        .statusRow { display:flex; justify-content:space-between; align-items:center; padding:3px 0; gap:8px; }
-        .statusSub { font-size:11px; color:#9AA3B5; padding:0 0 4px; word-break:break-word; }
-        .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:bold;
+        body { font-family: -apple-system, 'Malgun Gothic', sans-serif; padding:16px; background:#F5F7FA;
+               font-size:16px; }
+        h1 { font-size:21px; color:#0A1F44; margin-bottom:4px; }
+        .statusBox { background:#fff; border:1px solid #DCE1EC; border-radius:8px; padding:12px 14px;
+                     margin-bottom:14px; font-size:15px; color:#4B5768; }
+        .statusRow { display:flex; justify-content:space-between; align-items:center; padding:4px 0; gap:8px; }
+        .statusSub { font-size:13px; color:#9AA3B5; padding:0 0 6px; word-break:break-word; }
+        .badge { display:inline-block; padding:3px 10px; border-radius:10px; font-size:13px; font-weight:bold;
                  white-space:nowrap; }
         .badge-progress { background:#FFF4D6; color:#8A6D00; }
         .badge-success { background:#E3F5E6; color:#1E7B34; }
         .badge-failure { background:#FBEAE9; color:#B3261E; }
         .badge-unknown { background:#EEF1F8; color:#7488A6; }
-        #rerunBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:12px; font-weight:bold;
-                    padding:5px 10px; border-radius:6px; }
+        #rerunBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:14px; font-weight:bold;
+                    padding:7px 12px; border-radius:6px; }
         .card { display:flex; gap:10px; align-items:flex-start; background:#fff; border:1px solid #DCE1EC;
-                border-radius:8px; padding:12px; margin-bottom:10px; max-width:100%; }
-        .card input { margin-top:4px; width:20px; height:20px; flex-shrink:0; }
+                border-radius:8px; padding:14px; margin-bottom:10px; max-width:100%; }
+        .card input { margin-top:4px; width:22px; height:22px; flex-shrink:0; }
         .card-body { min-width:0; flex:1; }
-        .headline { font-weight:bold; font-size:15px; color:#0A1F44; word-break:break-word; overflow-wrap:break-word; }
-        .meta { font-size:12px; color:#7488A6; margin-top:2px; word-break:break-word; }
-        .reason { font-size:12px; color:#4B5768; margin-top:6px; word-break:break-word; overflow-wrap:break-word; }
-        .link { font-size:12px; color:#2F5597; text-decoration:none; word-break:break-all; }
-        #submitBtn { position:sticky; bottom:12px; width:100%; padding:16px; font-size:16px; font-weight:bold;
+        .headline { font-weight:bold; font-size:18px; color:#0A1F44; word-break:break-word; overflow-wrap:break-word; }
+        .meta { font-size:14px; color:#7488A6; margin-top:4px; word-break:break-word; }
+        .reason { font-size:14px; color:#4B5768; margin-top:8px; word-break:break-word; overflow-wrap:break-word; }
+        .link { font-size:14px; color:#2F5597; text-decoration:none; word-break:break-all; }
+        #submitBtn { position:sticky; bottom:12px; width:100%; padding:18px; font-size:18px; font-weight:bold;
                      color:#fff; background:#2F5597; border:none; border-radius:8px; margin-top:12px; }
-        #status { text-align:center; margin-top:10px; font-size:13px; color:#4B5768; word-break:break-word; }
+        #status { text-align:center; margin-top:10px; font-size:15px; color:#4B5768; word-break:break-word; }
       </style>
     </head>
     <body>
       <h1>오늘의 HR 뉴스 후보 (${rows.length}건)</h1>
-      <p style="font-size:13px;color:#7488A6; margin-top:0;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
+      <p style="font-size:15px;color:#9AA3B5; margin:0 0 6px;">${todayLabel}</p>
+      <p style="font-size:15px;color:#7488A6; margin-top:0;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
 
       <div class="statusBox" id="statusBox">
         <div class="statusRow"><span>Job1 (수집)</span><span id="collectBadge" class="badge badge-unknown">확인 중...</span></div>
         <div class="statusSub" id="collectSub"></div>
+        <div class="statusSub" id="collectSummary"></div>
         <div class="statusRow"><span>Job2 (발송)</span><span id="sendBadge" class="badge badge-unknown">확인 중...</span></div>
         <div class="statusSub" id="sendSub"></div>
         <div class="statusRow" style="justify-content:flex-end; margin-top:6px;">
@@ -333,6 +382,11 @@ function doGet(e) {
               sb.innerText = badgeText(s.status, s.conclusion);
               document.getElementById('collectSub').innerText = subText(c);
               document.getElementById('sendSub').innerText = subText(s);
+              if (res.collectSummary) {
+                const cs = res.collectSummary;
+                document.getElementById('collectSummary').innerText =
+                  '오늘 자동수집: ' + (cs.autoDone ? '완료' : '아직 안 됨') + ' · 수동 실행: ' + cs.manualCount + '회';
+              }
 
               // 페이지를 열어둔 채로 완료 전환을 감지하면 팝업 (브라우저 알림이 아니라 이 탭이 열려있을 때만 동작)
               if (lastCollectStatus && isRunning(lastCollectStatus) && c.status === 'completed') {
@@ -401,15 +455,21 @@ function doGet(e) {
 /** google.script.run으로 호출: 최신 Job1/Job2 상태 조회. */
 function getStatusAction() {
   try {
-    return { ok: true, collect: getLatestRun_('collect.yml'), send: getLatestRun_('send.yml') };
+    return {
+      ok: true,
+      collect: getLatestRun_('collect.yml'),
+      send: getLatestRun_('send.yml'),
+      collectSummary: getCollectRunSummary_(),
+    };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
 }
 
-/** google.script.run으로 호출: collect.yml 재실행. */
+/** google.script.run으로 호출: collect.yml 재실행 (사람이 직접 누른 것이므로 "수동"으로 집계). */
 function rerunCollectAction() {
   try {
+    markCollectRun_('manual');
     triggerGithubWorkflow_('collect.yml', null);
     return { ok: true };
   } catch (err) {
