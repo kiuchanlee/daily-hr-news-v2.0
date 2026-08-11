@@ -12,14 +12,15 @@ from utils.pipeline_config import CHART_NAMES, SHEET_ID, SHEET_CHART
 from utils.google_sheet_utils import gc
 from utils.logger import log_error
 
-# CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘 A1 range.
-# 200행이면 넉넉히 몇 달치 — 실제 데이터가 더 적으면 빈 셀은 자동으로 걸러냄.
-MARKET_HISTORY_RANGES = {
-    "삼성화재 주가": "A3:B200",
-    "원/달러 환율": "C3:D200",
-    "KOSPI": "E3:F200",
-    "S&P500": "G3:H200",
+# CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘, "차트" 시트 안에서의
+# (날짜열, 종가열) 0-based 컬럼 인덱스. A=0,B=1,C=2,D=3,E=4,F=5,G=6,H=7.
+CHART_COLUMNS = {
+    "삼성화재 주가": (0, 1),
+    "원/달러 환율": (2, 3),
+    "KOSPI": (4, 5),
+    "S&P500": (6, 7),
 }
+DATA_START_ROW = 3  # 1행: 계열명(삼성화재/환율/kospi/snp), 2행: Date/Close 헤더, 3행부터 실데이터
 
 
 def _is_numeric(s) -> bool:
@@ -30,25 +31,30 @@ def _is_numeric(s) -> bool:
         return False
 
 
-def _clean_rows(rows):
-    # 빈 셀/헤더 텍스트("Date","Close" 등)/짝 안 맞는 행 제거 — 종가 값이 실제 숫자인 행만 사용
-    return [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and _is_numeric(r[1])] or None
-
-
 def _fetch_all_histories() -> dict:
-    """4개 차트의 range를 한 번의 batch_get API 호출로 가져온다.
-    (각각 open_by_key+worksheet+get을 따로 부르면 API 호출이 늘어나서 할당량에
-    걸려 뒤쪽 차트가 조용히 실패하는 경우가 있었음 — 한 번에 묶어서 안정성 확보.)"""
-    names = list(MARKET_HISTORY_RANGES.keys())
-    ranges = list(MARKET_HISTORY_RANGES.values())
+    """'차트' 시트 전체를 한 번에 통째로 읽어서(get_all_values), Python에서 직접
+    열 위치로 잘라낸다. range별로 따로/batch_get으로 조회했을 때 일부만 빈 값이
+    돌아오는 문제가 있어서, 가장 단순하고 예측 가능한 방식으로 바꿈."""
     try:
         sheet = gc.open_by_key(SHEET_ID)
         worksheet = sheet.worksheet(SHEET_CHART)
-        results = worksheet.batch_get(ranges)
+        grid = worksheet.get_all_values()
     except Exception as e:
         log_error(f"⚠️ 차트 히스토리 데이터 조회 실패: {e}")
         return {}
-    return {name: _clean_rows(rows) for name, rows in zip(names, results)}
+
+    data_rows = grid[DATA_START_ROW - 1:]  # 3행부터 (0-based 인덱스 2부터)
+    histories = {}
+    for name, (date_col, close_col) in CHART_COLUMNS.items():
+        rows = []
+        for row in data_rows:
+            if len(row) <= close_col:
+                continue
+            date_v, close_v = row[date_col], row[close_col]
+            if str(date_v).strip() and _is_numeric(close_v):
+                rows.append([date_v, close_v])
+        histories[name] = rows or None
+    return histories
 
 
 def _format_man(v) -> str:
@@ -101,7 +107,8 @@ def get_chart_inline_images() -> dict:
     for i, name in enumerate(CHART_NAMES):
         rows = histories.get(name)
         if not rows:
-            log_info(f"ℹ️ 차트 데이터 없음({name}) → 이 차트는 건너뜀 (range: {MARKET_HISTORY_RANGES.get(name)})")
+            col = CHART_COLUMNS.get(name)
+            log_info(f"ℹ️ 차트 데이터 없음({name}) → 이 차트는 건너뜀 (열 인덱스: {col})")
             continue
         try:
             dates = [r[0] for r in rows]
