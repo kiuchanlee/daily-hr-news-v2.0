@@ -22,27 +22,33 @@ MARKET_HISTORY_RANGES = {
 }
 
 
-def _fetch_history(range_a1: str):
-    if not range_a1:
-        return None
+def _is_numeric(s) -> bool:
+    try:
+        float(str(s).replace(",", ""))
+        return True
+    except ValueError:
+        return False
+
+
+def _clean_rows(rows):
+    # 빈 셀/헤더 텍스트("Date","Close" 등)/짝 안 맞는 행 제거 — 종가 값이 실제 숫자인 행만 사용
+    return [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and _is_numeric(r[1])] or None
+
+
+def _fetch_all_histories() -> dict:
+    """4개 차트의 range를 한 번의 batch_get API 호출로 가져온다.
+    (각각 open_by_key+worksheet+get을 따로 부르면 API 호출이 늘어나서 할당량에
+    걸려 뒤쪽 차트가 조용히 실패하는 경우가 있었음 — 한 번에 묶어서 안정성 확보.)"""
+    names = list(MARKET_HISTORY_RANGES.keys())
+    ranges = list(MARKET_HISTORY_RANGES.values())
     try:
         sheet = gc.open_by_key(SHEET_ID)
         worksheet = sheet.worksheet(SHEET_CHART)
-        rows = worksheet.get(range_a1)
+        results = worksheet.batch_get(ranges)
     except Exception as e:
-        log_error(f"⚠️ 차트 히스토리 데이터 조회 실패({range_a1}): {e}")
-        return None
-
-    def is_numeric_(s):
-        try:
-            float(str(s).replace(",", ""))
-            return True
-        except ValueError:
-            return False
-
-    # 빈 셀/헤더 텍스트("Date","Close" 등)/짝 안 맞는 행 제거 — 종가 값이 실제 숫자인 행만 사용
-    cleaned = [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and is_numeric_(r[1])]
-    return cleaned or None
+        log_error(f"⚠️ 차트 히스토리 데이터 조회 실패: {e}")
+        return {}
+    return {name: _clean_rows(rows) for name, rows in zip(names, results)}
 
 
 def _render_line_chart(dates, values, title: str) -> bytes:
@@ -53,18 +59,21 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FuncFormatter, MaxNLocator
 
+    # 주의: 이메일에서는 <img style="max-width:100%">로 셀 폭에 맞춰 축소 표시되므로,
+    # 실제 화면에 보이는 글씨 크기는 "폰트크기 ÷ figsize"로 정해진다. 그래서 글씨를 키울 때는
+    # figsize를 키우지 않고 폰트 크기만 올려야 상대적으로 커 보인다 (같이 키우면 상쇄돼버림).
     fig, ax = plt.subplots(figsize=(4.4, 2.8), dpi=150)
 
     x_idx = list(range(len(dates)))
-    ax.plot(x_idx, values, color="#2F5597", linewidth=1.8, marker="o", markersize=3.5)
+    ax.plot(x_idx, values, color="#2F5597", linewidth=2.2, marker="o", markersize=5)
 
     # x축 라벨이 많으면 겹치므로, 최대 6~7개 정도만 남기고 나머지는 숨김
     step = max(1, len(dates) // 6)
     tick_idx = x_idx[::step]
     ax.set_xticks(tick_idx)
-    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
+    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=24)
 
-    ax.tick_params(axis="y", labelsize=14)
+    ax.tick_params(axis="y", labelsize=28)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
     fig.tight_layout()
@@ -77,10 +86,10 @@ def _render_line_chart(dates, values, title: str) -> bytes:
 
 def get_chart_inline_images() -> dict:
     """반환: {"chartImage0": bytes, "chartImage1": bytes, ...}. 데이터 없으면 빈 dict."""
+    histories = _fetch_all_histories()
     images = {}
     for i, name in enumerate(CHART_NAMES):
-        range_a1 = MARKET_HISTORY_RANGES.get(name)
-        rows = _fetch_history(range_a1)
+        rows = histories.get(name)
         if not rows:
             continue
         try:
