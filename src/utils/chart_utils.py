@@ -15,10 +15,10 @@ from utils.logger import log_error
 # CHART_NAMES 순서(삼성화재 주가/원달러환율/KOSPI/S&P500)에 맞춘 A1 range.
 # 200행이면 넉넉히 몇 달치 — 실제 데이터가 더 적으면 빈 셀은 자동으로 걸러냄.
 MARKET_HISTORY_RANGES = {
-    "삼성화재 주가": "A2:B200",
-    "원/달러 환율": "C2:D200",
-    "KOSPI": "E2:F200",
-    "S&P500": "G2:H200",
+    "삼성화재 주가": "A3:B200",
+    "원/달러 환율": "C3:D200",
+    "KOSPI": "E3:F200",
+    "S&P500": "G3:H200",
 }
 
 
@@ -33,8 +33,15 @@ def _fetch_history(range_a1: str):
         log_error(f"⚠️ 차트 히스토리 데이터 조회 실패({range_a1}): {e}")
         return None
 
-    # 빈 셀/짝 안 맞는 행 제거 (날짜·종가 둘 다 있는 행만 사용)
-    cleaned = [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and str(r[1]).strip()]
+    def is_numeric_(s):
+        try:
+            float(str(s).replace(",", ""))
+            return True
+        except ValueError:
+            return False
+
+    # 빈 셀/헤더 텍스트("Date","Close" 등)/짝 안 맞는 행 제거 — 종가 값이 실제 숫자인 행만 사용
+    cleaned = [r for r in (rows or []) if len(r) >= 2 and str(r[0]).strip() and is_numeric_(r[1])]
     return cleaned or None
 
 
