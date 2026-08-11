@@ -58,6 +58,50 @@ def _fetch_all_histories() -> dict:
     return histories
 
 
+def _write_histories_to_sheet(histories: dict):
+    """yfinance로 받아온 값을 '차트' 시트에 그대로 기록해 기록을 남긴다 (기존 A~H열 구조 유지:
+    삼성화재/환율/KOSPI/S&P500이 각각 Date,Close 2열씩). 이건 우리가 이미 가져온 고정값을
+    그대로 쓰는 것이라, GOOGLEFINANCE 수식 자체의 변동성 문제와는 무관 — 실패해도(예: 시트
+    접근 권한 문제) 이메일 발송에는 영향 없도록 항상 예외를 삼킨다."""
+    try:
+        from utils.pipeline_config import SHEET_ID, SHEET_CHART
+        from utils.google_sheet_utils import gc
+
+        names = list(CHART_TICKERS.keys())
+        max_len = max((len(histories.get(n) or []) for n in names), default=0)
+        if max_len == 0:
+            log_info("ℹ️ 차트 데이터가 전부 없어서 '차트' 시트 기록을 건너뜁니다.")
+            return
+
+        header1 = []
+        header2 = []
+        for n in names:
+            label = n.replace(" 주가", "").replace("원/달러 ", "")
+            header1 += [label, ""]
+            header2 += ["Date", "Close"]
+
+        data_rows = []
+        for i in range(max_len):
+            row = []
+            for n in names:
+                rows = histories.get(n) or []
+                if i < len(rows):
+                    row += [rows[i][0], rows[i][1]]
+                else:
+                    row += ["", ""]
+            data_rows.append(row)
+
+        grid = [header1, header2] + data_rows
+
+        sheet = gc.open_by_key(SHEET_ID)
+        worksheet = sheet.worksheet(SHEET_CHART)
+        worksheet.clear()
+        worksheet.update("A1", grid, value_input_option="USER_ENTERED")
+        log_info(f"🗂️ '{SHEET_CHART}' 시트에 yfinance 값 기록 완료 ({max_len}행)")
+    except Exception as e:
+        log_error(f"⚠️ '차트' 시트 기록 실패 (이메일 발송에는 영향 없음): {e}")
+
+
 def _format_man(v) -> str:
     """10000으로 나눠 '만' 단위로 표기 (예: 700000 → '70만', 675000 → '67.5만')."""
     man = v / 10000
@@ -129,6 +173,7 @@ def _render_line_chart(dates, values, title: str) -> bytes:
 def get_chart_inline_images() -> dict:
     """반환: {"chartImage0": bytes, "chartImage1": bytes, ...}. 데이터 없으면 빈 dict."""
     histories = _fetch_all_histories()
+    _write_histories_to_sheet(histories)
     images = {}
     for i, name in enumerate(CHART_NAMES):
         rows = histories.get(name)
