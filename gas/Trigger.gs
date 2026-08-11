@@ -163,6 +163,10 @@ function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
   const token = e.parameter.token;
+  // 브라우저가 실제로 보고 있는 주소(script.googleusercontent.com 샌드박스 등)가
+  // 배포된 exec 주소와 다를 수 있어서, window.location 대신 스크립트가 스스로
+  // 정확한 exec URL을 알아내 클라이언트에 내려준다 (그래야 doPost 호출이 제대로 감).
+  const webAppUrl = ScriptApp.getService().getUrl();
 
   const itemsHtml = rows.map(r => `
     <label class="card">
@@ -226,7 +230,7 @@ function doGet(e) {
       <div id="status"></div>
       <script>
         const TOKEN = '${token}';
-        const BASE_URL = window.location.pathname + '?token=' + TOKEN;
+        const BASE_URL = '${webAppUrl}' + '?token=' + TOKEN;
 
         function badgeClass(status, conclusion) {
           if (status === 'in_progress' || status === 'queued') return 'badge-progress';
