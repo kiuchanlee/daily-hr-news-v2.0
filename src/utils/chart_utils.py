@@ -51,6 +51,14 @@ def _fetch_all_histories() -> dict:
     return {name: _clean_rows(rows) for name, rows in zip(names, results)}
 
 
+def _format_man(v) -> str:
+    """10000으로 나눠 '만' 단위로 표기 (예: 700000 → '70만', 675000 → '67.5만')."""
+    man = v / 10000
+    if abs(man - round(man)) < 1e-9:
+        return f"{int(round(man))}만"
+    return f"{man:.1f}만"
+
+
 def _render_line_chart(dates, values, title: str) -> bytes:
     # title은 이미지에 안 그림 — 헤드리스 리눅스 러너엔 한글 폰트가 없어서 깨진 글자(□□□)로
     # 나오는데, 어차피 HTML 쪽(build_chart_grid_html)에 차트명이 이미 표시되므로 생략해도 무방.
@@ -59,23 +67,23 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-    # 주의: 이메일에서는 <img style="max-width:100%">로 셀 폭에 맞춰 축소 표시되므로,
-    # 실제 화면에 보이는 글씨 크기는 "폰트크기 ÷ figsize"로 정해진다. 그래서 글씨를 키울 때는
-    # figsize를 키우지 않고 폰트 크기만 올려야 상대적으로 커 보인다 (같이 키우면 상쇄돼버림).
     fig, ax = plt.subplots(figsize=(4.4, 2.8), dpi=150)
 
     x_idx = list(range(len(dates)))
-    ax.plot(x_idx, values, color="#2F5597", linewidth=2.2, marker="o", markersize=5)
+    ax.plot(x_idx, values, color="#2F5597", linewidth=1.8, marker="o", markersize=3.5)
 
     # x축 라벨이 많으면 겹치므로, 최대 6~7개 정도만 남기고 나머지는 숨김
     step = max(1, len(dates) // 6)
     tick_idx = x_idx[::step]
     ax.set_xticks(tick_idx)
-    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=24)
+    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
 
-    ax.tick_params(axis="y", labelsize=28)
+    ax.tick_params(axis="y", labelsize=14)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
+    if title == "삼성화재 주가":
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_man(v)))  # 만원 단위 (70만, 67.5만)
+    else:
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
     fig.tight_layout()
 
     buf = io.BytesIO()
@@ -86,16 +94,20 @@ def _render_line_chart(dates, values, title: str) -> bytes:
 
 def get_chart_inline_images() -> dict:
     """반환: {"chartImage0": bytes, "chartImage1": bytes, ...}. 데이터 없으면 빈 dict."""
+    from utils.logger import log_info
+
     histories = _fetch_all_histories()
     images = {}
     for i, name in enumerate(CHART_NAMES):
         rows = histories.get(name)
         if not rows:
+            log_info(f"ℹ️ 차트 데이터 없음({name}) → 이 차트는 건너뜀 (range: {MARKET_HISTORY_RANGES.get(name)})")
             continue
         try:
             dates = [r[0] for r in rows]
             values = [float(str(r[1]).replace(",", "")) for r in rows]
             images[f"chartImage{i}"] = _render_line_chart(dates, values, name)
+            log_info(f"✅ 차트 생성 완료({name}): {len(values)}개 포인트")
         except Exception as e:
             log_error(f"⚠️ 차트 생성 실패({name}): {e}")
     return images
