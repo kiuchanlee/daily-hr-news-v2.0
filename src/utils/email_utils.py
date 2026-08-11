@@ -133,12 +133,19 @@ def build_daily_summary_block(paragraph: str | None) -> str:
     </table>"""
 
 
+def _to_float(v) -> float:
+    """Sheet 셀 표시값을 숫자로 변환. 개별종목처럼 콤마가 섞인 '642,000'/'+12,000' 같은
+    형식도 지원 (지수 섹션은 콤마 없이 '6358'처럼 표시되지만, 종목 섹션은 천단위 콤마가
+    포함된 셀 서식이라 float()가 그냥은 실패했었음)."""
+    return float(str(v).replace(",", "").strip())
+
+
 def build_stat_tile(row, colspan=None) -> str:
     item_name = str(row[1])
     try:
-        price = f"{round(float(row[2])):,}"
-        change_val = float(row[3])
-        pct_val = float(row[4])
+        price = f"{round(_to_float(row[2])):,}"
+        change_val = _to_float(row[3])
+        pct_val = _to_float(row[4])
     except (ValueError, IndexError):
         return ""
     is_positive = change_val >= 0
