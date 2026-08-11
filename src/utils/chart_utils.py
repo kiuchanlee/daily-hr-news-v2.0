@@ -70,13 +70,40 @@ def _format_man(v) -> str:
     return f"{man:.1f}만"
 
 
+_korean_font_ready = False
+
+
+def _setup_korean_font():
+    """matplotlib이 한글(예: '만')을 깨진 글자(□) 없이 그리도록 나눔고딕 폰트를 등록.
+    send.yml에서 `apt-get install fonts-nanum`으로 폰트 파일 자체는 이미 설치해두고,
+    여기서는 matplotlib의 폰트 매니저에 그 파일을 추가하고 기본 폰트로 지정만 한다.
+    폰트 파일이 없는 환경(로컬 등)에서는 조용히 넘어가고 기존처럼 한글 없는 텍스트만 정상 표시."""
+    global _korean_font_ready
+    if _korean_font_ready:
+        return
+    import glob
+    import matplotlib.font_manager as fm
+    import matplotlib.pyplot as plt
+
+    candidates = glob.glob("/usr/share/fonts/truetype/nanum/*.ttf")
+    if candidates:
+        for path in candidates:
+            fm.fontManager.addfont(path)
+        font_name = fm.FontProperties(fname=candidates[0]).get_name()
+        plt.rcParams["font.family"] = font_name
+    plt.rcParams["axes.unicode_minus"] = False  # 한글 폰트 사용 시 마이너스 기호 깨짐 방지
+    _korean_font_ready = True
+
+
 def _render_line_chart(dates, values, title: str) -> bytes:
-    # title은 이미지에 안 그림 — 헤드리스 리눅스 러너엔 한글 폰트가 없어서 깨진 글자(□□□)로
-    # 나오는데, 어차피 HTML 쪽(build_chart_grid_html)에 차트명이 이미 표시되므로 생략해도 무방.
+    # title은 이미지에 안 그림 — HTML 쪽(build_chart_grid_html)에 차트명이 이미 표시되므로
+    # 이미지 안에는 중복으로 안 넣음 (한글 폰트는 아래에서 별도로 설정함).
     import matplotlib
     matplotlib.use("Agg")  # GitHub Actions 등 헤드리스 환경용
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+    _setup_korean_font()
 
     fig, ax = plt.subplots(figsize=(4.4, 2.8), dpi=150)
 

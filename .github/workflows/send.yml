@@ -38,6 +38,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Install Korean font (차트 이미지의 한글 깨짐 방지)
+        run: sudo apt-get update && sudo apt-get install -y fonts-nanum
+
       - name: Create creds.json from Secret
         env:
           GSA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
@@ -69,5 +72,7 @@ jobs:
           git config user.name "hr-news-bot"
           git config user.email "hr-news-bot@users.noreply.github.com"
           git add data/fewshot_examples.json
-          git diff --cached --quiet && echo "변경 없음, 커밋 생략" || git commit -m "chore: 퓨샷 예시 자동 갱신 ($(date +%F))"
+          git diff --cached --quiet && echo "변경 없음, 커밋 생략" && exit 0
+          git commit -m "chore: 퓨샷 예시 자동 갱신 ($(date +%F))"
+          git pull --rebase origin main
           git push
