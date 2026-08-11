@@ -3,6 +3,7 @@
 # 실제 뉴스 리포트가 아니라, 모바일 승인 페이지를 열어 검수해달라는 짧은 안내문.
 # 휴대폰 메일 앱이 push 알림을 띄워주는 것을 이용 — 별도의 앱/서버 없이 "알림"을 구현.
 
+import html
 import os
 import sys
 from datetime import datetime
@@ -15,7 +16,7 @@ from hra_news_step3_send import build_smtp_config_from_env
 
 
 def get_candidates() -> list:
-    """오늘 업로드된 후보 목록을 [(헤드라인, 매체명, 최종선택여부), ...]로 반환.
+    """오늘 업로드된 후보 목록을 [(헤드라인, 매체명, 날짜, 미리보기, 최종선택여부), ...]로 반환.
     조회 실패 시 빈 리스트 (메일에는 건수 '?'로 표시)."""
     try:
         df = read_sheet_as_dataframe(SHEET_ID, SHEET_RAW)
@@ -25,8 +26,10 @@ def get_candidates() -> list:
             if not headline:
                 continue
             media = str(row.get("매체명", ""))
+            date = str(row.get("일자", "") or "")[:10]
+            preview = str(row.get("요약", "") or "").strip()
             is_selected = str(row.get("최종선택", "")).strip() == "V"
-            rows.append((headline, media, is_selected))
+            rows.append((headline, media, date, preview, is_selected))
         return rows
     except Exception as e:
         log_error(f"⚠️ 후보 목록 조회 실패: {e}")
@@ -49,13 +52,23 @@ def build_notification_html(candidates: list, approval_url: str) -> str:
 
     if candidates:
         # GPT가 추천한(V) 것을 먼저, 나머지는 뒤에 — 승인 페이지와 동일한 정렬 규칙
-        ordered = sorted(candidates, key=lambda c: not c[2])
-        items_html = "".join(
-            f'<li style="margin-bottom:6px; {"font-weight:bold;" if is_v else "color:#7488A6;"}">'
-            f'{"✅ " if is_v else ""}{n}. {headline} <span style="font-size:12px; color:#9AA3B5;">({media})</span></li>'
-            for n, (headline, media, is_v) in enumerate(ordered, 1)
-        )
-        list_html = f'<ol style="margin:14px 0 0; padding-left:20px; font-size:13px;">{items_html}</ol>'
+        ordered = sorted(candidates, key=lambda c: not c[4])
+        item_blocks = []
+        for n, (headline, media, date, preview, is_v) in enumerate(ordered, 1):
+            meta_bits = " · ".join(x for x in [html.escape(media), html.escape(date)] if x)
+            preview_html = (
+                f'<div style="font-size:12px; color:#9AA3B5; margin-top:2px;">{html.escape(preview[:120])}</div>'
+                if preview else ""
+            )
+            item_blocks.append(f"""
+              <div style="margin-bottom:10px; {"font-weight:bold;" if is_v else "color:#7488A6;"}">
+                {"✅ " if is_v else ""}{n}. {html.escape(headline)}
+                <div style="font-size:12px; color:#9AA3B5; font-weight:normal;">{meta_bits}</div>
+                {preview_html}
+              </div>""")
+        # <ol>을 쓰면 브라우저/메일앱이 번호를 자동으로 또 붙여서 "1. 1. ..." 처럼 중복되므로,
+        # 자동 넘버링이 없는 일반 블록으로 감싸고 번호는 텍스트에 직접 넣은 것만 쓴다.
+        list_html = f'<div style="margin:14px 0 0; font-size:13px;">{"".join(item_blocks)}</div>'
     else:
         list_html = ""
 

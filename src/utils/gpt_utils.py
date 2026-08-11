@@ -670,6 +670,87 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
 
 
 # ─────────────────────────────────────────────
+# 승인 완료 후: 사람의 최종 선택/제외 결정에 대한 사유 분석
+# - Job1(수집) 단계에서는 선택된 것만 이유가 남음 (안정성 위해 되돌린 방식)
+# - Job2(발송) 단계에서 사람이 최종 확정한 뒤, 이유가 비어있는 행만 GPT가 짧게 분석해서 채움
+#   (사람이 추가로 선택한 것 / GPT 추천이었지만 최종 제외된 것 등)
+# - JSON 출력 모드만 사용 — 자유 텍스트 줄 파싱 방식에서 실제 사고(형식 이탈→파싱 0건)가
+#   있었던 것을 교훈으로, 이 함수는 처음부터 구조화 출력만 쓴다.
+# ─────────────────────────────────────────────
+DECISION_EXPLAIN_SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 HR 애널리스트입니다.
+다음 뉴스가 오늘 최종적으로 "선택"되었는지 "제외"되었는지가 각각 주어집니다. 아래 HR 뉴스
+선별 기준(A~E)을 참고해서, 그 최종 결정이 왜 타당한지 한 줄로 설명하세요.
+
+[포함 기준 A~E]
+A. 기업에 직접 적용되는 노동·고용 정책·법안 변화
+B. 금융사·보험사·금융지주·은행·증권의 인사·조직·제도 개편
+C. 재계 상위 10대 그룹의 인사·조직·보상·노사 변화
+D. 글로벌 테크기업의 조직·인재 전략 변화
+E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 무관)
+
+선택된 기사면 어떤 기준(A~E)에 해당하는지, 제외된 기사면 왜 A~E 어디에도 해당하지
+않는지(또는 공공기관/광고성/칼럼체 등)를 이유에 명시하세요.
+
+반드시 JSON으로만 출력 (다른 텍스트 없이): {"items": [{"number": 1, "reason": "한 줄 설명"}, ...]}
+"""
+
+
+def explain_final_decisions(df: pd.DataFrame, selected_col: str = "최종선택",
+                              headline_col: str = "헤드라인", summary_col: str = "요약",
+                              reason_col: str = "선정이유", batch_size: int = 40) -> pd.DataFrame:
+    """승인 완료 후(Job2), 이유가 비어있는 행만 GPT-4o-mini가 최종 선택/제외 결정의
+    이유를 짧게 채운다. 이미 이유가 있는 행(수집 단계에서 GPT가 남긴 것)은 건드리지 않음."""
+    out = df.copy()
+    if reason_col not in out.columns:
+        out[reason_col] = ""
+    needs_mask = out[reason_col].astype(str).str.strip() == ""
+    to_process = out.index[needs_mask].tolist()
+    if not to_process:
+        log_info("📝 최종 결정 사유: 모든 행에 이미 이유가 있어 분석을 건너뜁니다.")
+        return out
+
+    filled = 0
+    for start in range(0, len(to_process), batch_size):
+        batch_idx = to_process[start:start + batch_size]
+        lines = []
+        for pos, idx in enumerate(batch_idx, 1):
+            row = out.loc[idx]
+            headline = str(row.get(headline_col, ""))[:80]
+            summary = str(row.get(summary_col, "") or "")[:150]
+            status = "선택됨" if str(row.get(selected_col, "")).strip() == "V" else "제외됨"
+            lines.append(f"{pos}. [{status}] 제목: {headline} | 요약: {summary}")
+
+        user_prompt = "아래 기사들의 최종 결정이 왜 타당한지 한 줄씩 설명하세요:\n\n" + "\n".join(lines)
+
+        try:
+            response = _get_client().chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[
+                    {"role": "system", "content": DECISION_EXPLAIN_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0,
+                response_format={"type": "json_object"},
+                timeout=30,
+            )
+            data = json.loads(response.choices[0].message.content.strip())
+            for item in data.get("items", []):
+                pos = item.get("number")
+                if isinstance(pos, int) and 1 <= pos <= len(batch_idx):
+                    idx = batch_idx[pos - 1]
+                    reason = str(item.get("reason", "")).strip()
+                    if reason:
+                        out.at[idx, reason_col] = reason
+                        filled += 1
+        except Exception as e:
+            log_error(f"⚠️ 최종 결정 사유 분석 실패(이 배치는 건너뜀, 이유는 비워둔 채 진행): {e}")
+            continue
+
+    log_info(f"📝 최종 결정 사유 분석: {filled}/{len(to_process)}건 채움")
+    return out
+
+
+# ─────────────────────────────────────────────
 # 하위 호환: 기존 함수명 유지
 # ─────────────────────────────────────────────
 def deduplicate_news_with_gpt_twopass(df: pd.DataFrame, **kwargs) -> pd.DataFrame:

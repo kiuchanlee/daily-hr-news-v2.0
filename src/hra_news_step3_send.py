@@ -26,6 +26,7 @@ from utils.google_sheet_utils import (
     read_market_values, sheet_has_date_entry,
 )
 from utils.summarize_utils import summarize_selected_articles, get_daily_summary_paragraph
+from utils.gpt_utils import explain_final_decisions
 from utils.email_utils import build_email_body, get_market_groups, send_html_email, get_formatted_date_for_tomorrow
 from utils.feedback_archiver import archive_daily_selection, update_fewshot_examples, log_selection_quality
 
@@ -71,9 +72,15 @@ def main():
     selected_count = (df["최종선택"].astype(str).str.strip() == "V").sum()
     log_info(f"✅ 최종선택(V) 상태: {selected_count}건")
 
+    # ── 1.5 최종 결정(사람이 확정한 선택/제외) 사유 분석 — 이유가 비어있는 행만 채움 ──
+    if not args.dry_run:
+        df = explain_final_decisions(df)
+    else:
+        log_info("[dry-run] 최종 결정 사유 분석은 건너뜁니다.")
+
     # ── 2. 요약 (이미 요약된 건 재사용, 새로 V된 것만 GPT 호출) ──
     df = summarize_selected_articles(df)
-    write_sheet_from_dataframe(df, SHEET_ID, SHEET_RAW)  # 요약결과를 Sheet에 다시 반영
+    write_sheet_from_dataframe(df, SHEET_ID, SHEET_RAW)  # 요약결과+선정이유를 Sheet에 다시 반영
 
     # ── 3. 발송 대상 뉴스 아이템 구성 + 카테고리 정렬 ──
     selected_df = df[df["최종선택"].astype(str).str.strip() == "V"].copy()
