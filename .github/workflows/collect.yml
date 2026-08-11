@@ -24,6 +24,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: DEBUG - check secret length
+        env:
+          GSA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          echo "길이: ${#GSA_JSON} 글자"
+
       - name: Create creds.json from Secret
         run: |
           cat <<'JSON' > creds.json
