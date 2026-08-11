@@ -35,6 +35,8 @@ def _fetch_all_histories() -> dict:
     """'차트' 시트 전체를 한 번에 통째로 읽어서(get_all_values), Python에서 직접
     열 위치로 잘라낸다. range별로 따로/batch_get으로 조회했을 때 일부만 빈 값이
     돌아오는 문제가 있어서, 가장 단순하고 예측 가능한 방식으로 바꿈."""
+    from utils.logger import log_info
+
     try:
         sheet = gc.open_by_key(SHEET_ID)
         worksheet = sheet.worksheet(SHEET_CHART)
@@ -42,6 +44,9 @@ def _fetch_all_histories() -> dict:
     except Exception as e:
         log_error(f"⚠️ 차트 히스토리 데이터 조회 실패: {e}")
         return {}
+
+    # 진단용: 실제로 뭘 읽어왔는지 그대로 로그에 남김 (원인 파악 후 제거해도 됨)
+    log_info(f"🔍 [디버그] '{SHEET_CHART}' 시트 총 {len(grid)}행 로드됨. 1~5행 원본: {grid[:5]}")
 
     data_rows = grid[DATA_START_ROW - 1:]  # 3행부터 (0-based 인덱스 2부터)
     histories = {}
