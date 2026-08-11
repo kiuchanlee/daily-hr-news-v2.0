@@ -516,17 +516,32 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
                 timeout=45,
             )
             reply = response.choices[0].message.content.strip()
-            for line in reply.split("\n"):
-                m = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?.*?선택\s*:\s*([YN]).*?이유\s*:\s*(.+)', line, re.IGNORECASE)
-                if not m:
+            # "번호:" 앞에서 잘라 항목 단위 청크로 나눈 뒤, 번호/선택/이유를 각각 독립적으로
+            # 찾는다 — GPT가 한 줄에 다 안 몰아쓰고 줄바꿈을 섞어도(예: 번호/선택/이유를
+            # 각자 다른 줄에) 파싱되도록. (엄격한 한 줄 정규식만 쓰면 GPT가 형식을 조금만
+            # 벗어나도 배치 전체가 0건으로 파싱돼 폴백이 발동하는 사고가 있었음.)
+            chunks = re.split(r'(?=번호\s*:)', reply)
+            for chunk in chunks:
+                m_num = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?', chunk)
+                m_sel = re.search(r'선택\s*:\s*([YN])', chunk, re.IGNORECASE)
+                if not (m_num and m_sel):
                     continue
-                pos = int(m.group(1)) - 1  # 배치 내 1-based 번호 → 0-based position
-                if 0 <= pos < len(pos_to_idx):
-                    real_idx = pos_to_idx[pos]   # position → 원본 인덱스
-                    result[real_idx] = {
-                        "selected": m.group(2).upper() == "Y",
-                        "reason": m.group(3).strip(),
-                    }
+                pos = int(m_num.group(1)) - 1  # 배치 내 1-based 번호 → 0-based position
+                if not (0 <= pos < len(pos_to_idx)):
+                    continue
+                m_reason = re.search(r'이유\s*:\s*(.+)', chunk, re.DOTALL)
+                reason = m_reason.group(1).strip().split("\n")[0].strip() if m_reason else ""
+                real_idx = pos_to_idx[pos]   # position → 원본 인덱스
+                result[real_idx] = {
+                    "selected": m_sel.group(1).upper() == "Y",
+                    "reason": reason,
+                }
+
+            if len(result) < len(pos_to_idx) * 0.5:
+                log_error(
+                    f"⚠️ GPT 선별 파싱률 낮음({len(result)}/{len(pos_to_idx)}건) — "
+                    f"응답 앞부분: {reply[:300]!r}"
+                )
             return result
         except Exception as e:
             if attempt < 1:
