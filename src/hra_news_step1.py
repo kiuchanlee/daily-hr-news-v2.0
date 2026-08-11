@@ -8,6 +8,7 @@ import pandas as pd
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt
+from utils.selection_validator import check_novelty_vs_history
 
 # 도메인 → 한글 언론사명 매핑
 DOMAIN_TO_KOREAN = {
@@ -89,6 +90,16 @@ def main():
     # ── 6. 퓨샷 GPT 최종 30건 선별 ────────────────
     log_info(f"🤖 GPT 퓨샷 선별 실행 중... (후보: {len(df)}건 → 목표: 30건)")
     df_final = select_top30_with_gpt(df)
+
+    # ── 6.5 novelty 검증: 최근 발송이력과 겹치는 선택분에 경고 태그 ──
+    # (강제 제외는 안 함 — 모바일 승인 페이지에서 사람이 보고 최종 판단)
+    try:
+        selected_mask = df_final["최종선택"].astype(str).str.strip() == "V"
+        if selected_mask.any():
+            checked = check_novelty_vs_history(df_final[selected_mask])
+            df_final.loc[checked.index, "선정이유"] = checked["선정이유"]
+    except Exception as e:
+        log_error(f"⚠️ novelty 검증 실패 (선별 결과는 그대로 유지): {e}")
 
     # ── 7. 저장 ───────────────────────────────────
     os.makedirs(today_folder, exist_ok=True)

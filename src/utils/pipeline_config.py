@@ -6,7 +6,7 @@ import os
 import re
 
 SHEET_ID = os.getenv("SHEET_ID", "")
-SHEET_RAW = os.getenv("SHEET_RAW", "네이버API(첨부파일용)")   # 후보 전량 + 최종선택 컬럼
+SHEET_RAW = os.getenv("SHEET_RAW", "API수집결과")   # 후보 전량 + 최종선택 컬럼 (구 이름: 네이버API(첨부파일용))
 SHEET_MARKET = os.getenv("SHEET_MARKET", "금융시장")           # 당일 시세 스냅샷 (타일용)
 SHEET_CHART = os.getenv("SHEET_CHART", "차트")                 # (더 이상 차트에 안 쓰임 — chart_utils.py가
                                                                 #  이제 yfinance로 직접 조회. GAS 등 다른
@@ -20,6 +20,12 @@ EMAIL_WIDTH = 640
 
 # 요약/인트로 문단 생성에 쓰는 모델. GAS에서 이미 쓰고 있던 값과 동일하게 유지.
 SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL", "gpt-5.4-mini")
+
+# 기사 선별(gpt_utils._select_batch)에 쓰는 모델. 하루 전체 후보(~200~400건)를 60건씩 배치로
+# 나눠 처리하다 보니 요약보다 호출 비용이 훨씬 큰 지점 — 분류형 태스크라 퓨샷 예시가 이미
+# 풍부하므로 gpt-4o-mini로 낮춰도 품질이 유지되는지 A/B 테스트해볼 것을 제안.
+# (기본값은 그대로 gpt-4o — 실제 교체는 이 환경변수로 사용자가 직접 켜고 품질을 비교해보고 결정)
+SELECTION_GPT_MODEL = os.getenv("SELECTION_GPT_MODEL", "gpt-4o")
 
 # 차트 데이터는 "금융시장"(당일 스냅샷)이 아니라 별도의 "차트" 시트에 있음 — 삼성화재/환율/
 # KOSPI/S&P500 각각 (Date, Close) 2열씩 A~H열에 나열된 구조 (chart_utils.MARKET_HISTORY_RANGES 참고).

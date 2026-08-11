@@ -68,6 +68,10 @@ jobs:
 
       - name: Commit updated fewshot_examples.json (dry-run이 아닐 때만)
         if: ${{ github.event.inputs.dry_run != 'true' }}
+        # 이 스텝(부가적인 git push 기록)이 경합으로 실패해도 실제 이메일 발송(위 스텝)은 이미
+        # 끝난 뒤라 전체 run의 conclusion이 "failure"로 잘못 찍히면 안 됨 — 모바일 승인 페이지가
+        # 그 conclusion을 보고 "발송 실패" 팝업을 잘못 띄우는 원인이었음.
+        continue-on-error: true
         run: |
           git config user.name "hr-news-bot"
           git config user.email "hr-news-bot@users.noreply.github.com"

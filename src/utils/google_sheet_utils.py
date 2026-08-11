@@ -38,11 +38,16 @@ def write_sheet_from_dataframe(df, sheet_id, sheet_name, header_row=3):
     set_with_dataframe(worksheet, df, row=header_row, col=1)
 
 
-def read_market_values(sheet_id, sheet_name):
-    """금융시장 시트의 원본 값(list of lists)을 읽어온다. GAS의 marketSheet.getDataRange().getValues()와 동일."""
+def get_all_values(sheet_id, sheet_name):
+    """지정 시트의 원본 값(list of lists)을 통째로 읽어온다."""
     sheet = gc.open_by_key(sheet_id)
     worksheet = sheet.worksheet(sheet_name)
     return worksheet.get_all_values()
+
+
+def read_market_values(sheet_id, sheet_name):
+    """금융시장 시트의 원본 값(list of lists)을 읽어온다. GAS의 marketSheet.getDataRange().getValues()와 동일."""
+    return get_all_values(sheet_id, sheet_name)
 
 
 def get_or_create_worksheet(sheet_id, sheet_name, rows=200, cols=20):
@@ -69,3 +74,25 @@ def sheet_has_date_entry(sheet_id, sheet_name, date_str, date_col_index=0) -> bo
         return False
     values = worksheet.get_all_values()
     return any(row and len(row) > date_col_index and row[date_col_index] == date_str for row in values)
+
+
+def replace_today_and_append(sheet_id, sheet_name, header: list, today_str: str, new_rows: list,
+                              date_col_index: int = 0):
+    """발송이력처럼 "오늘 여러 번 다시 보내도 오늘 것은 최종 1벌만 남기고, 이전 날짜 기록은
+    그대로 누적 유지"해야 하는 시트에 쓴다. 헤더가 없으면 새로 붙인다.
+    (전체를 다시 읽어서 오늘자 행만 걸러내고 새로 쓰는 방식 — 발송이력처럼 소량 데이터라
+    매번 통째로 다시 쓰는 게 개별 행 삭제보다 훨씬 단순하고 안전함.)"""
+    worksheet = get_or_create_worksheet(sheet_id, sheet_name)
+    existing = worksheet.get_all_values()
+
+    # 기존 헤더 판별: 첫 행이 우리가 쓰려는 헤더와 같으면 헤더로 간주하고 건너뜀
+    body = existing[1:] if existing and existing[0] == header else existing
+
+    kept_old_rows = [
+        row for row in body
+        if not (row and len(row) > date_col_index and row[date_col_index] == today_str)
+    ]
+
+    grid = [header] + kept_old_rows + new_rows
+    worksheet.clear()
+    worksheet.update("A1", grid, value_input_option="USER_ENTERED")

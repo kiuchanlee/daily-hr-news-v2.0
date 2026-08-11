@@ -11,6 +11,7 @@ from tqdm import tqdm
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet
+from utils.pipeline_config import SHEET_RAW
 
 
 def get_naver_news_body(url: str) -> str:
@@ -72,7 +73,7 @@ def main():
     if sheet_id:
         try:
             upload_df = df.drop(columns=["row_id", "중요도"], errors="ignore")
-            upload_to_google_sheet(upload_df, sheet_id, "네이버API(첨부파일용)")
+            upload_to_google_sheet(upload_df, sheet_id, SHEET_RAW)
             log_info(f"📤 Google Sheets 업로드 완료: {len(upload_df)}건 (후보 전량)")
         except Exception as e:
             log_error(f"❌ 시트 업로드 실패: {e}")

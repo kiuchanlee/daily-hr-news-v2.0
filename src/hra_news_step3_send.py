@@ -27,7 +27,7 @@ from utils.google_sheet_utils import (
 )
 from utils.summarize_utils import summarize_selected_articles, get_daily_summary_paragraph
 from utils.email_utils import build_email_body, get_market_groups, send_html_email, get_formatted_date_for_tomorrow
-from utils.feedback_archiver import archive_daily_selection, update_fewshot_examples
+from utils.feedback_archiver import archive_daily_selection, update_fewshot_examples, log_selection_quality
 
 
 def build_smtp_config_from_env() -> dict:
@@ -118,12 +118,13 @@ def main():
     smtp_cfg = build_smtp_config_from_env()
     send_html_email(smtp_cfg, EMAIL_RECIPIENTS, subject, html_body, inline_images, dry_run=args.dry_run)
 
-    # ── 7. 아카이브 + 퓨샷 예시 자동 갱신 (dry-run이면 건너뜀) ──
+    # ── 7. 아카이브 + 퓨샷 예시 자동 갱신 + 선별품질로그 (dry-run이면 건너뜀) ──
     if not args.dry_run:
         archive_daily_selection(df)
         update_fewshot_examples(df)
+        log_selection_quality(df)
     else:
-        log_info("[dry-run] 발송이력 아카이브 및 퓨샷 갱신도 건너뜁니다.")
+        log_info("[dry-run] 발송이력/퓨샷/선별품질로그 갱신도 건너뜁니다.")
 
     log_info("✅ Step 3 완료")
     log_info("=" * 50)

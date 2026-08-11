@@ -153,6 +153,8 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     # x축 라벨이 많으면 겹치므로, 최대 6~7개 정도만 남기고 나머지는 숨김
     step = max(1, len(dates) // 6)
     tick_idx = x_idx[::step]
+    if tick_idx[-1] != x_idx[-1]:  # 가장 최근(오늘) 날짜가 thinning으로 빠지면 항상 다시 포함
+        tick_idx = tick_idx + [x_idx[-1]]
     ax.set_xticks(tick_idx)
     ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
 

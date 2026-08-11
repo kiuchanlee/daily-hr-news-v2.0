@@ -28,7 +28,7 @@
 const GITHUB_OWNER = 'kiuchanlee';
 const GITHUB_REPO = 'daily-hr-news-v2';
 
-const SHEET_RAW = '네이버API(첨부파일용)';
+const SHEET_RAW = 'API수집결과';
 const SHEET_HISTORY = '발송이력';
 const RAW_HEADER_ROW = 3;
 
@@ -260,7 +260,16 @@ function readCandidates_() {
     reason: row[col.reason],
   }));
 
-  return { rows };
+  // 선택된(V) 것을 먼저, 미선택 것을 나중에 — 그 안에서는 원래 순서 유지 (stable sort)
+  const sorted = rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => (a.r.selected === b.r.selected) ? a.i - b.i : (a.r.selected ? -1 : 1))
+    .map(({ r }) => r);
+
+  // 정렬된 순서 기준 1~N 순번 부여 (체크박스 값인 sheetRow와는 별개)
+  sorted.forEach((r, i) => { r.displayNumber = i + 1; });
+
+  return { rows: sorted };
 }
 
 /** 모바일 승인 페이지 렌더링. */
@@ -273,7 +282,7 @@ function doGet(e) {
     <label class="card">
       <input type="checkbox" name="sel" value="${r.sheetRow}" ${r.selected ? 'checked' : ''}>
       <div class="card-body">
-        <div class="headline">${escapeHtml_(r.headline)}</div>
+        <div class="headline">${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
         <div class="meta">${escapeHtml_(r.source)} · ${escapeHtml_(r.date)}</div>
         <div class="reason">${escapeHtml_(r.reason || '')}</div>
         <a href="${escapeHtml_(r.url)}" target="_blank" class="link">기사 보기 →</a>
@@ -437,7 +446,10 @@ function doGet(e) {
               document.getElementById('status').innerText = res.ok
                 ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다. (오늘 이미 발송했다면 스킵될 수 있어요)'
                 : ('❌ 실패: ' + res.error);
-              if (res.ok) pollAfterTrigger();
+              if (res.ok) {
+                alert('승인이 완료되었습니다. 잠시 후 이메일이 발송됩니다.');
+                pollAfterTrigger();
+              }
             })
             .withFailureHandler(function(err) {
               document.getElementById('submitBtn').disabled = false;

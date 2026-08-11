@@ -1,0 +1,82 @@
+# src/utils/selection_validator.py
+# GPT가 선별한 오늘의 기사가 "최근에 이미 보낸 것과 거의 같은 사건"은 아닌지 검증한다.
+# 완전 자동 삭제는 오탐 위험이 있어서, 의심되는 건에는 선정이유에 경고 태그만 붙이고
+# 최종 판단은 모바일 승인 페이지에서 사람이 하도록 남겨둔다 (강제 제거하지 않음).
+
+import pandas as pd
+from utils.logger import log_info, log_error
+from utils.pipeline_config import SHEET_ID, SHEET_HISTORY
+from utils.gpt_utils import cluster_by_tfidf
+
+NOVELTY_LOOKBACK_DAYS = 3
+NOVELTY_SIMILARITY_THRESHOLD = 0.6
+WARNING_PREFIX = "⚠️ 최근 유사기사 발송됨 — "
+
+
+def _recent_history_headlines(lookback_days: int = NOVELTY_LOOKBACK_DAYS):
+    """'발송이력' 탭에서 최근 N일치 헤드라인 목록을 읽어온다. 시트/데이터가 없으면 빈 리스트."""
+    from datetime import datetime, timedelta
+    from utils.google_sheet_utils import get_all_values
+
+    try:
+        values = get_all_values(SHEET_ID, SHEET_HISTORY)
+    except Exception as e:
+        log_error(f"⚠️ 발송이력 조회 실패 (novelty 검증 생략): {e}")
+        return []
+
+    if not values:
+        return []
+
+    body = values[1:] if values[0] and values[0][0] == "날짜" else values
+    cutoff = datetime.now() - timedelta(days=lookback_days)
+
+    headlines = []
+    for row in body:
+        if not row or len(row) < 2:
+            continue
+        try:
+            d = datetime.strptime(row[0], "%Y-%m-%d")
+        except Exception:
+            continue
+        if d >= cutoff:
+            headlines.append(row[1])
+    return headlines
+
+
+def check_novelty_vs_history(selected_df: pd.DataFrame, headline_col: str = "헤드라인",
+                               reason_col: str = "선정이유") -> pd.DataFrame:
+    """오늘 선택된 기사들을 최근 N일 발송이력과 TF-IDF 유사도로 비교.
+    많이 비슷한 게 있으면 선정이유 앞에 경고 태그를 붙인다 (선택 자체는 건드리지 않음 —
+    사람이 승인 페이지에서 보고 최종 판단하도록)."""
+    if selected_df.empty:
+        return selected_df
+
+    history_headlines = _recent_history_headlines()
+    if not history_headlines:
+        log_info("ℹ️ 최근 발송이력이 없어 novelty 검증을 생략합니다.")
+        return selected_df
+
+    combined = pd.DataFrame({
+        "헤드라인": list(selected_df[headline_col]) + history_headlines
+    })
+    n_selected = len(selected_df)
+    clusters = cluster_by_tfidf(combined, threshold=NOVELTY_SIMILARITY_THRESHOLD)
+
+    flagged = 0
+    out = selected_df.copy()
+    for cluster in clusters:
+        today_positions = [i for i in cluster if i < n_selected]
+        history_positions = [i for i in cluster if i >= n_selected]
+        if today_positions and history_positions:
+            for pos in today_positions:
+                idx = out.index[pos]
+                existing = str(out.at[idx, reason_col] or "")
+                if not existing.startswith(WARNING_PREFIX):
+                    out.at[idx, reason_col] = WARNING_PREFIX + existing
+                    flagged += 1
+
+    if flagged:
+        log_info(f"⚠️ novelty 검증: 최근 {NOVELTY_LOOKBACK_DAYS}일 내 유사 기사로 의심되는 {flagged}건에 경고 태그 표시")
+    else:
+        log_info("✅ novelty 검증: 최근 발송분과 겹치는 기사 없음")
+    return out

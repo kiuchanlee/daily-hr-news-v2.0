@@ -11,6 +11,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import pandas as pd
 from utils.logger import log_info, log_error
 from utils.openai_client import get_client as _get_client
+from utils.pipeline_config import SELECTION_GPT_MODEL
 
 
 # ─────────────────────────────────────────────
@@ -472,7 +473,9 @@ E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 �
 # - 전체 행 유지 → Google Sheets에서 최종선택="V" 필터로 조회
 # ─────────────────────────────────────────────
 def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
-    """배치 단위로 GPT-4o가 선별 → {원본인덱스: 이유} 반환."""
+    """배치 단위로 GPT-4o가 선별 → {원본인덱스: {"selected": bool, "reason": str}} 반환.
+    선택된 것뿐 아니라 제외된 것에도 포함기준(A~E) 근거로 이유를 남기게 해서, 나중에
+    퓨샷 bad 예시가 "미승인" 같은 뜻없는 문구 대신 실제 판단 근거를 갖도록 한다."""
     # 배치 내 번호는 1부터 재부여 (원본 인덱스와 분리)
     # position(0-based) → 원본 인덱스 매핑 테이블
     pos_to_idx = list(batch_df.index)
@@ -485,23 +488,26 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
         lines.append(f"{pos + 1}. [{media}] 제목: {headline}\n   요약: {summary}")
 
     user_prompt = (
-        "아래 기사 목록에서 포함 기준(A~E)에 해당하는 기사를 모두 선별하세요.\n"
+        "아래 기사 목록 전체에 대해, 포함 기준(A~E)에 해당하는지 하나하나 판단하세요.\n"
         "기준에 부합하면 건수 제한 없이 모두 선택하세요. 관련 기사를 놓치지 마세요.\n"
         "명확히 무관한 기사(지자체·군·공공기관 개편, 광고성, 중소기업, 단순 행사·통계)만 제외하세요.\n"
         "같은 사건을 다룬 기사가 여러 건이면 가장 대표적인 1건만 선택하세요.\n"
         "판단 시 제목만 보지 말고 반드시 요약까지 함께 검토하세요.\n\n"
         + "\n".join(lines)
         + "\n\n"
-        "출력 형식 (번호에 대괄호 붙이지 마세요. 관련 기사가 하나도 없을 때만 아무것도 출력하지 마세요):\n"
-        "번호: 8, 이유: 한 줄 이유\n"
-        "번호: 12, 이유: 한 줄 이유"
+        "출력 형식 (번호에 대괄호 붙이지 마세요. 목록의 모든 번호에 대해 한 줄씩, 빠짐없이 출력):\n"
+        "- 선택인 경우: 어떤 포함기준(A~E)에 해당하는지 이유에 명시\n"
+        "- 제외인 경우: 어떤 이유로 제외했는지(예: 공공기관/광고성/칼럼체/A~E 중 어느 것도 불해당 등) 명시\n"
+        "번호: 8, 선택: Y, 이유: B. 금융사 조직개편에 해당\n"
+        "번호: 9, 선택: N, 이유: 지자체 조직개편이라 민간 HR과 무관\n"
+        "번호: 12, 선택: Y, 이유: C. 재계 상위 그룹 인사 변화"
     )
 
-    selected = {}
+    result = {}
     for attempt in range(2):
         try:
             response = _get_client().chat.completions.create(
-                model="gpt-4o",
+                model=SELECTION_GPT_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user",   "content": user_prompt},
@@ -511,21 +517,24 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
             )
             reply = response.choices[0].message.content.strip()
             for line in reply.split("\n"):
-                m = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?.*?이유\s*:\s*(.+)', line)
+                m = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?.*?선택\s*:\s*([YN]).*?이유\s*:\s*(.+)', line, re.IGNORECASE)
                 if not m:
                     continue
                 pos = int(m.group(1)) - 1  # 배치 내 1-based 번호 → 0-based position
                 if 0 <= pos < len(pos_to_idx):
                     real_idx = pos_to_idx[pos]   # position → 원본 인덱스
-                    selected[real_idx] = m.group(2).strip()
-            return selected
+                    result[real_idx] = {
+                        "selected": m.group(2).upper() == "Y",
+                        "reason": m.group(3).strip(),
+                    }
+            return result
         except Exception as e:
             if attempt < 1:
                 log_info(f"  ⏳ 선별 재시도 ({type(e).__name__})")
                 time.sleep(2)
             else:
                 log_error(f"⚠️ GPT 선별 배치 실패: {e}")
-    return selected
+    return result
 
 
 def _dedup_selected(df_selected: pd.DataFrame) -> set:
@@ -604,12 +613,13 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
     candidates["선정이유"] = ""
 
     # 1차: 전체를 배치로 쪼개 선별 (전체 후보 빠짐없이 검토)
-    all_selected = {}
+    # batch_results: {원본인덱스: {"selected": bool, "reason": str}} — 선택/제외 모두 이유를 남김
+    batch_results = {}
     for start in range(0, len(candidates), batch_size):
         batch = candidates.iloc[start:start + batch_size]
-        picked = _select_batch(batch, system_prompt)
-        all_selected.update(picked)
+        batch_results.update(_select_batch(batch, system_prompt))
 
+    all_selected = {idx: r["reason"] for idx, r in batch_results.items() if r["selected"]}
     log_info(f"  배치 선별 완료: {len(all_selected)}건 선택 / 전체 {len(candidates)}건")
 
     # 2차: 배치 경계를 넘는 같은 사건 중복 정리 (카카오 6건 → 1건)
@@ -619,6 +629,10 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
         removed = len(sel_idx) - len(keep_idx)
         if removed > 0:
             log_info(f"  2차 중복 정리: {len(sel_idx)}건 → {len(keep_idx)}건 (중복 {removed}건 제거)")
+            for idx in sel_idx:
+                if idx not in keep_idx:
+                    # 중복이라 탈락한 건도 그 사실을 이유에 남김 (뜻없는 빈 이유 방지)
+                    batch_results[idx] = {"selected": False, "reason": "동일 사건을 다룬 대표 기사가 이미 선택됨(중복)"}
         all_selected = {idx: all_selected[idx] for idx in keep_idx if idx in all_selected}
 
     # 결과 마킹 (건수 제한 없이 관련된 기사 모두 V)
@@ -627,6 +641,12 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
         if idx in candidates.index:
             candidates.at[idx, "최종선택"] = "V"
             candidates.at[idx, "선정이유"] = reason
+
+    # 선택 여부와 무관하게, GPT가 남긴 판단 근거를 전부 채워둔다 (제외된 것도 포함) —
+    # feedback_archiver가 "미승인" 같은 뜻없는 문구 대신 이 이유를 퓨샷 bad 예시로 쓸 수 있게.
+    for idx, r in batch_results.items():
+        if idx in candidates.index and not r["selected"] and not candidates.at[idx, "선정이유"]:
+            candidates.at[idx, "선정이유"] = r["reason"]
 
     selected_count = (candidates["최종선택"] == "V").sum()
     if selected_count > 0:
@@ -639,6 +659,10 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
             media = str(row.get("매체명", ""))
             reason = str(row.get("선정이유", ""))
             log_info(f"  {n}. [{media}] {head} | 사유: {reason}")
+        # GPT추천: 사람이 모바일 페이지에서 "최종선택"을 고치기 전의 원래 GPT 추천을 그대로
+        # 보존해두는 스냅샷 컬럼. step3_send.py가 나중에 "GPT 추천 vs 사람의 최종 결정"을
+        # 비교해 선별품질로그를 남길 때 기준값으로 쓴다.
+        candidates["GPT추천"] = candidates["최종선택"]
         return candidates.reset_index(drop=True)
 
     # 폴백: 한 건도 못 골랐을 때만 언론사 우선순위 상위 30건
@@ -648,6 +672,7 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
     candidates.loc[top_idx, "최종선택"] = "V"
     candidates.loc[top_idx, "선정이유"] = "자동 선별 (폴백)"
     candidates = candidates.drop(columns=["_score"])
+    candidates["GPT추천"] = candidates["최종선택"]
     log_info(f"✅ 폴백 선별 완료: 상위 30건 마킹")
     return candidates.reset_index(drop=True)
 
