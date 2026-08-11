@@ -1,14 +1,16 @@
 /**
  * Trigger.gs — v2에서 GAS에 남는 유일한 코드.
  *
- * 역할 3가지:
+ * 역할:
  *  1) 매일 15:00 KST 시간기반 트리거 → GitHub의 "collect" 워크플로우를 깨움 (수집 시작)
  *  2) 모바일에서 여는 승인 웹페이지 서빙 (doGet) — 후보 기사 체크박스로 재선택
  *  3) "승인 및 발송" 제출(doPost) → Sheet에 최종선택 반영 + GitHub "send" 워크플로우 호출
  *     매일 18:00 KST까지 사람이 승인하지 않으면, 시간기반 트리거가 동일한 로직을
  *     자동으로 한 번 더 실행 (현재 Sheet 상태 그대로 발송 확정)
+ *  4) 승인 페이지에서 "다시 수집하기" 버튼으로 collect.yml을 재실행 가능
+ *  5) 승인 페이지에 collect/send 워크플로우의 최근 실행 상태(진행중/성공/실패) 표시
  *
- * 사전 준비 (스크립트 속성에 설정 — 프로�트 설정 > 스크립트 속성):
+ * 사전 준비 (스크립트 속성에 설정 — 프로젝트 설정 > 스크립트 속성):
  *   GITHUB_TOKEN   : repo + workflow 권한이 있는 GitHub Personal Access Token
  *   APPROVAL_TOKEN : 모바일 웹페이지 URL에 붙일 임의의 비밀 토큰 (아무 문자열, 추측 어렵게)
  *
@@ -58,6 +60,33 @@ function triggerGithubWorkflow_(workflowFileName, inputs) {
   }
 }
 
+/** workflow_dispatch로 실행된 가장 최근 run의 상태를 조회 (진행중/성공/실패 등). */
+function getLatestRun_(workflowFileName) {
+  const token = getScriptProp_('GITHUB_TOKEN');
+  const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/actions/workflows/${workflowFileName}/runs?per_page=1`;
+  const options = {
+    method: 'get',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+    },
+    muteHttpExceptions: true,
+  };
+  const response = UrlFetchApp.fetch(url, options);
+  if (response.getResponseCode() !== 200) {
+    return { status: 'unknown', conclusion: null, htmlUrl: null, updatedAt: null };
+  }
+  const data = JSON.parse(response.getContentText());
+  const run = (data.workflow_runs || [])[0];
+  if (!run) return { status: 'none', conclusion: null, htmlUrl: null, updatedAt: null };
+  return {
+    status: run.status,          // queued | in_progress | completed
+    conclusion: run.conclusion,  // success | failure | cancelled | null
+    htmlUrl: run.html_url,
+    updatedAt: run.updated_at,
+  };
+}
+
 /** 매일 15:00 KST — 시간기반 트리거로 등록해서 쓴다. */
 function runCollectTrigger() {
   triggerGithubWorkflow_('collect.yml', null);
@@ -100,7 +129,7 @@ function readCandidates_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_RAW);
   const lastRow = sheet.getLastRow();
-  if (lastRow <= RAW_HEADER_ROW) return { headers: [], rows: [] };
+  if (lastRow <= RAW_HEADER_ROW) return { rows: [] };
 
   const headers = sheet.getRange(RAW_HEADER_ROW, 1, 1, sheet.getLastColumn()).getValues()[0];
   const values = sheet.getRange(RAW_HEADER_ROW + 1, 1, lastRow - RAW_HEADER_ROW, sheet.getLastColumn()).getValues();
@@ -155,7 +184,17 @@ function doGet(e) {
       <title>HR 뉴스 승인</title>
       <style>
         body { font-family: -apple-system, 'Malgun Gothic', sans-serif; margin:0; padding:16px; background:#F5F7FA; }
-        h1 { font-size:18px; color:#0A1F44; }
+        h1 { font-size:18px; color:#0A1F44; margin-bottom:4px; }
+        .statusBox { background:#fff; border:1px solid #DCE1EC; border-radius:8px; padding:10px 12px;
+                     margin-bottom:14px; font-size:12.5px; color:#4B5768; }
+        .statusRow { display:flex; justify-content:space-between; align-items:center; padding:3px 0; }
+        .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:bold; }
+        .badge-progress { background:#FFF4D6; color:#8A6D00; }
+        .badge-success { background:#E3F5E6; color:#1E7B34; }
+        .badge-failure { background:#FBEAE9; color:#B3261E; }
+        .badge-unknown { background:#EEF1F8; color:#7488A6; }
+        #rerunBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:12px; font-weight:bold;
+                    padding:5px 10px; border-radius:6px; }
         .card { display:flex; gap:10px; align-items:flex-start; background:#fff; border:1px solid #DCE1EC;
                 border-radius:8px; padding:12px; margin-bottom:10px; }
         .card input { margin-top:4px; width:20px; height:20px; }
@@ -170,25 +209,91 @@ function doGet(e) {
     </head>
     <body>
       <h1>오늘의 HR 뉴스 후보 (${rows.length}건)</h1>
-      <p style="font-size:13px;color:#7488A6;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
+      <p style="font-size:13px;color:#7488A6; margin-top:0;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
+
+      <div class="statusBox" id="statusBox">
+        <div class="statusRow"><span>Job1 (수집)</span><span id="collectBadge" class="badge badge-unknown">확인 중...</span></div>
+        <div class="statusRow"><span>Job2 (발송)</span><span id="sendBadge" class="badge badge-unknown">확인 중...</span></div>
+        <div class="statusRow" style="justify-content:flex-end; margin-top:6px;">
+          <button id="rerunBtn" onclick="rerunCollect()">🔄 다시 수집하기</button>
+        </div>
+      </div>
+
       <form id="approveForm">
         ${itemsHtml}
         <button type="button" id="submitBtn" onclick="submitApproval()">승인 및 발송</button>
       </form>
       <div id="status"></div>
       <script>
+        const TOKEN = '${token}';
+        const BASE_URL = window.location.pathname + '?token=' + TOKEN;
+
+        function badgeClass(status, conclusion) {
+          if (status === 'in_progress' || status === 'queued') return 'badge-progress';
+          if (status === 'completed' && conclusion === 'success') return 'badge-success';
+          if (status === 'completed' && conclusion === 'failure') return 'badge-failure';
+          return 'badge-unknown';
+        }
+        function badgeText(status, conclusion) {
+          if (status === 'in_progress') return '진행중';
+          if (status === 'queued') return '대기중';
+          if (status === 'completed' && conclusion === 'success') return '완료 ✅';
+          if (status === 'completed' && conclusion === 'failure') return '실패 ❌';
+          if (status === 'none') return '실행 기록 없음';
+          return '확인 불가';
+        }
+
+        function refreshStatus() {
+          fetch(BASE_URL, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ action: 'status' })
+          }).then(r => r.json()).then(res => {
+            if (!res.ok) return;
+            const c = res.collect, s = res.send;
+            const cb = document.getElementById('collectBadge');
+            const sb = document.getElementById('sendBadge');
+            cb.className = 'badge ' + badgeClass(c.status, c.conclusion);
+            cb.innerText = badgeText(c.status, c.conclusion);
+            sb.className = 'badge ' + badgeClass(s.status, s.conclusion);
+            sb.innerText = badgeText(s.status, s.conclusion);
+            const anyRunning = c.status === 'in_progress' || c.status === 'queued'
+                             || s.status === 'in_progress' || s.status === 'queued';
+            if (anyRunning) setTimeout(refreshStatus, 15000);
+          }).catch(() => {});
+        }
+        refreshStatus();
+
+        function rerunCollect() {
+          if (!confirm('수집 파이프라인을 다시 실행할까요? (몇 분 정도 걸립니다)')) return;
+          document.getElementById('rerunBtn').disabled = true;
+          fetch(BASE_URL, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ action: 'rerun_collect' })
+          }).then(r => r.json()).then(res => {
+            document.getElementById('rerunBtn').disabled = false;
+            alert(res.ok ? '수집을 다시 시작했습니다. 잠시 후 새로고침해서 확인해주세요.' : ('실패: ' + res.error));
+            if (res.ok) refreshStatus();
+          }).catch(err => {
+            document.getElementById('rerunBtn').disabled = false;
+            alert('오류: ' + err);
+          });
+        }
+
         function submitApproval() {
           document.getElementById('submitBtn').disabled = true;
           document.getElementById('status').innerText = '처리 중입니다...';
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
-          fetch(window.location.pathname + '?token=${token}', {
+          fetch(BASE_URL, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ selectedRows: selected })
+            body: JSON.stringify({ action: 'approve', selectedRows: selected })
           }).then(r => r.json()).then(res => {
             document.getElementById('status').innerText = res.ok
               ? '✅ 승인 완료! 잠시 후 이메일이 발송됩니다.'
               : ('❌ 실패: ' + res.error);
+            if (res.ok) refreshStatus();
           }).catch(err => {
             document.getElementById('status').innerText = '❌ 오류: ' + err;
           });
@@ -200,11 +305,27 @@ function doGet(e) {
   return HtmlService.createHtmlOutput(html).setTitle('HR 뉴스 승인');
 }
 
-/** 모바일 페이지에서 "승인 및 발송" 제출 처리. */
+/** 모바일 페이지에서의 모든 액션(승인/재수집/상태조회)을 처리. */
 function doPost(e) {
   try {
     checkApprovalToken_(e);
     const body = JSON.parse(e.postData.contents);
+    const action = body.action || 'approve';  // 이전 버전과의 하위호환: action 없으면 approve로 취급
+
+    if (action === 'status') {
+      return jsonOutput_({
+        ok: true,
+        collect: getLatestRun_('collect.yml'),
+        send: getLatestRun_('send.yml'),
+      });
+    }
+
+    if (action === 'rerun_collect') {
+      triggerGithubWorkflow_('collect.yml', null);
+      return jsonOutput_({ ok: true });
+    }
+
+    // action === 'approve'
     const selectedRows = new Set((body.selectedRows || []).map(Number));
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();

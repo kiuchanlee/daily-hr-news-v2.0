@@ -37,9 +37,20 @@ jobs:
           echo "NAVER_CLIENT_SECRET=${{ secrets.NAVER_CLIENT_SECRET }}" >> "$GITHUB_ENV"
           echo "OPENAI_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> "$GITHUB_ENV"
           echo "SHEET_ID=${{ secrets.SHEET_ID }}" >> "$GITHUB_ENV"
+          echo "EMAIL_RECIPIENTS=${{ secrets.EMAIL_RECIPIENTS }}" >> "$GITHUB_ENV"
+          echo "SMTP_HOST=${{ secrets.SMTP_HOST }}" >> "$GITHUB_ENV"
+          echo "SMTP_PORT=${{ secrets.SMTP_PORT }}" >> "$GITHUB_ENV"
+          echo "SMTP_USER=${{ secrets.SMTP_USER }}" >> "$GITHUB_ENV"
+          echo "SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
+          echo "APPROVAL_PAGE_URL=${{ secrets.APPROVAL_PAGE_URL }}" >> "$GITHUB_ENV"
 
       - name: Run 수집 파이프라인 (step0 -> step1 -> step2)
         run: python src/main_pipeline.py
+
+      - name: 후보 준비완료 알림 메일 발송
+        if: success()
+        run: python src/notify_ready.py
 
       - name: Upload collected data as artifact (백업용, 디버깅용)
         if: always()
