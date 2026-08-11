@@ -39,10 +39,11 @@ jobs:
           pip install -r requirements.txt
 
       - name: Create creds.json from Secret
+        env:
+          GSA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
-          cat <<'JSON' > creds.json
-          ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          JSON
+          printf '%s' "$GSA_JSON" > creds.json
+          python -c "import json; json.load(open('creds.json'))" && echo "✅ creds.json은 유효한 JSON입니다"
 
       - name: Set environment variables
         run: |
