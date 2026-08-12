@@ -62,30 +62,55 @@ def _dedup_keep_latest(entries: list) -> list:
     return list(latest_by_headline.values())
 
 
-def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤드라인", reason_col="선정이유"):
+def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤드라인", reason_col="선정이유",
+                             user_reason_col="사용자제외사유", gpt_recommended_col="GPT추천"):
     """오늘 승인/미승인 결과를 fewshot_examples.json에 반영 (60일 롤링 보관).
     이유(reason)는 gpt_utils._select_batch가 선택/제외 모두에 대해 포함기준(A~E) 근거를
     남겨두므로, 대부분 그 실제 판단 근거가 쓰인다 — 아래 폴백 문구는 GPT 이유가 비어있는
-    예외 상황(예: 사람이 GPT 추천과 무관하게 직접 체크박스를 추가/해제한 경우)에만 쓰인다."""
+    예외 상황(예: 사람이 GPT 추천과 무관하게 직접 체크박스를 추가/해제한 경우)에만 쓰인다.
+
+    사용자가 웹앱에서 직접 입력한 제외 사유(user_reason_col, 선택 입력)가 있으면,
+    GPT 자동 사유보다 우선한다 — "왜 안 골랐는지"에 대한 가장 직접적인 신호이기 때문.
+    이 컬럼이 없는(구버전) Sheet에서는 조용히 건너뛴다.
+
+    bad 예시 판정 (2026-08-12 개선, 옵션 A): 예전에는 그날의 모든 미선택 행을 전부 bad로
+    잡아서(예: good 28건 : bad 567건) 노이즈가 컸다. 이제는 "GPT가 실제로 추천했는데
+    최종 미선택된" 행 — 즉 GPT가 진짜 헷갈려한 경계 사례 — 만 bad로 좁힌다. GPT가 애초에
+    추천조차 안 한(관련성 낮아 걸러진) 기사는 정보값이 낮으므로 bad에서 제외한다.
+    다만 사용자가 사유를 직접 입력한 경우는 GPT추천 여부와 무관하게 항상 bad로 남긴다 —
+    사람이 일부러 사유까지 남긴 건 확실히 의미 있는 신호이기 때문. GPT추천 컬럼이 없는
+    (이전 버전) Sheet에서는 이 좁히기를 적용할 수 없으므로 예전처럼 전체 미선택을 bad로 본다."""
     today = datetime.now()
     today_str = today.strftime("%Y-%m-%d")
 
     data = _load_json()
     good_new, bad_new = [], []
+    has_user_reason_col = user_reason_col in df.columns
+    has_gpt_col = gpt_recommended_col in df.columns
 
     for _, row in df.iterrows():
         headline = str(row.get(headline_col, "")).strip()
         if not headline:
             continue
-        reason = str(row.get(reason_col, "") or "").strip()
+        gpt_reason = str(row.get(reason_col, "") or "").strip()
+        user_reason = str(row.get(user_reason_col, "") or "").strip() if has_user_reason_col else ""
         is_selected = str(row.get(selected_col, "")).strip() == "V"
-        entry = {
-            "headline": headline,
-            "reason": reason or ("사용자 승인(GPT 미추천분을 직접 추가)" if is_selected
-                                  else "사용자 제외(GPT 추천분을 승인 단계에서 제외)"),
-            "date": today_str,
-        }
-        (good_new if is_selected else bad_new).append(entry)
+
+        if is_selected:
+            reason = gpt_reason or "사용자 승인(GPT 미추천분을 직접 추가)"
+            good_new.append({"headline": headline, "reason": reason, "date": today_str})
+            continue
+
+        # 미선택 행 — bad로 남길지 판정 (옵션 A)
+        gpt_recommended = has_gpt_col and str(row.get(gpt_recommended_col, "")).strip() == "V"
+        if has_gpt_col and not gpt_recommended and not user_reason:
+            continue  # GPT가 애초에 추천 안 한 무관 기사 → 정보값 낮아 bad 예시로 안 남김
+
+        reason = user_reason or gpt_reason or "사용자 제외(GPT 추천분을 승인 단계에서 제외)"
+        entry = {"headline": headline, "reason": reason, "date": today_str}
+        if user_reason:
+            entry["user_provided"] = True  # 사람이 직접 사유를 입력한 예시임을 표시 (신뢰도 높은 신호)
+        bad_new.append(entry)
 
     data["good"] = _prune_old(_dedup_keep_latest(data.get("good", []) + good_new), today)
     data["bad"] = _prune_old(_dedup_keep_latest(data.get("bad", []) + bad_new), today)

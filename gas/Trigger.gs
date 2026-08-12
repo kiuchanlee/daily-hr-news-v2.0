@@ -32,6 +32,12 @@ const SHEET_RAW = 'API수집결과';
 const SHEET_HISTORY = '발송이력';
 const RAW_HEADER_ROW = 3;
 
+// 사용자가 체크 해제한(=제외한) 기사에 대해 선택적으로 입력하는 사유. Python 쪽
+// feedback_archiver.py의 user_reason_col 기본값과 반드시 같은 문자열이어야 한다.
+// Sheet에 이 컬럼이 아직 없으면(구버전) 조용히 기능이 비활성화된다 — 헤더 행에
+// "사용자제외사유" 열을 추가해야 동작한다.
+const USER_EXCLUDE_REASON_COL_ = '사용자제외사유';
+
 // GitHub가 모든 job에 항상 자동으로 붙이는 스텝들 — 사용자에게 보여줄 "현재 단계"에서는 제외
 const NOISE_STEP_NAMES_ = ['Set up job', 'Complete job'];
 
@@ -247,6 +253,7 @@ function readCandidates_() {
     url: headers.indexOf('URL'),
     selected: headers.indexOf('최종선택'),
     reason: headers.indexOf('선정이유'),
+    userExcludeReason: headers.indexOf(USER_EXCLUDE_REASON_COL_),  // 없는(구버전) Sheet면 -1
   };
 
   const rows = values.map((row, i) => ({
@@ -258,6 +265,7 @@ function readCandidates_() {
     url: row[col.url],
     selected: String(row[col.selected] || '').trim() === 'V',
     reason: row[col.reason],
+    userExcludeReason: col.userExcludeReason >= 0 ? String(row[col.userExcludeReason] || '') : '',
   }));
 
   // 선택된(V) 것을 먼저, 미선택 것을 나중에 — 그 안에서는 원래 순서 유지 (stable sort)
@@ -270,6 +278,23 @@ function readCandidates_() {
   sorted.forEach((r, i) => { r.displayNumber = i + 1; });
 
   return { rows: sorted };
+}
+
+// 최근 3일 유사기사 경고(selection_validator.py가 선정이유 앞에 붙이는 문자열).
+// 텍스트 접두어로만 구분되므로, 여기서 감지해서 별도 배지로 눈에 띄게 렌더링한다.
+const SIMILAR_WARNING_PREFIX_ = '⚠️ 최근 유사기사 발송됨 — ';
+
+function renderReasonBox_(reason) {
+  if (!reason) return '';
+  if (reason.indexOf(SIMILAR_WARNING_PREFIX_) === 0) {
+    const rest = reason.slice(SIMILAR_WARNING_PREFIX_.length);
+    return `<div class="reasonBox">
+      <div class="reasonLabel">💡 선정 이유</div>
+      <span class="warnBadge">⚠️ 최근 유사기사 발송됨</span>
+      ${escapeHtml_(rest)}
+    </div>`;
+  }
+  return `<div class="reasonBox"><div class="reasonLabel">💡 선정 이유</div>${escapeHtml_(reason)}</div>`;
 }
 
 /** 모바일 승인 페이지 렌더링. */
@@ -290,7 +315,11 @@ function doGet(e) {
           </div>
         </div>
         ${r.summary ? `<div class="preview">${escapeHtml_(r.summary)}</div>` : ''}
-        ${r.reason ? `<div class="reasonBox"><div class="reasonLabel">💡 선정 이유</div>${escapeHtml_(r.reason)}</div>` : ''}
+        ${renderReasonBox_(r.reason)}
+        <div class="exclReasonWrap" style="display:${r.selected ? 'none' : 'block'}">
+          <textarea class="exclReasonInput" data-row="${r.sheetRow}"
+            placeholder="제외 사유 (선택 입력 — 다음 추천 개선에 반영됩니다)">${escapeHtml_(r.userExcludeReason)}</textarea>
+        </div>
         <a href="${escapeHtml_(r.url)}" target="_blank" class="link">기사 보기 →</a>
       </div>
     </label>
@@ -342,6 +371,18 @@ function doGet(e) {
         .reasonBox { background:#EAF1FE; border-radius:6px; padding:8px 10px; margin-top:8px;
                      font-size:13.5px; color:#2F5597; word-break:break-word; overflow-wrap:break-word; }
         .reasonLabel { font-weight:bold; font-size:12px; margin-bottom:2px; }
+        .warnBadge { display:inline-block; background:#FBEAE9; color:#B3261E; font-weight:bold;
+                     font-size:12.5px; padding:3px 9px; border-radius:10px; margin:0 6px 4px 0; }
+        .selectBar { position:sticky; top:0; z-index:10; background:#F5F7FA; display:flex;
+                     justify-content:space-between; align-items:center; gap:8px; padding:10px 2px;
+                     margin-bottom:10px; border-bottom:1px solid #DCE1EC; font-size:14.5px;
+                     font-weight:bold; color:#0A1F44; }
+        .selectBarBtns { display:flex; gap:6px; flex-shrink:0; }
+        .exclReasonWrap { margin-top:8px; }
+        .exclReasonInput { width:100%; min-height:36px; resize:vertical; font-size:13.5px;
+                            font-family:inherit; padding:7px 9px; border:1px dashed #C7CEDB;
+                            border-radius:6px; color:#4B5768; background:#FBFBFD; }
+        .exclReasonInput:focus { outline:none; border-color:#2F5597; border-style:solid; }
         .link { font-size:14px; color:#2F5597; text-decoration:none; word-break:break-all;
                 display:block; margin-top:8px; }
         #submitBtn { position:sticky; bottom:12px; width:100%; padding:18px; font-size:18px; font-weight:bold;
@@ -374,6 +415,14 @@ function doGet(e) {
         <div class="statusSub" id="sendSub"></div>
       </div>
 
+      <div class="selectBar" id="selectBar">
+        <span id="selectCount">선택 0 / 전체 ${rows.length}</span>
+        <span class="selectBarBtns">
+          <button type="button" class="inlineBtn" onclick="selectAll(true)">전체선택</button>
+          <button type="button" class="inlineBtn" onclick="selectAll(false)">전체제외</button>
+        </span>
+      </div>
+
       <form id="approveForm">
         ${itemsHtml}
         <button type="button" id="submitBtn" onclick="submitApproval()">승인 및 발송</button>
@@ -382,6 +431,43 @@ function doGet(e) {
       <script>
         let lastCollectStatus = null;
         let lastSendStatus = null;
+
+        function updateSelectCount() {
+          const total = document.querySelectorAll('input[name=sel]').length;
+          const checked = document.querySelectorAll('input[name=sel]:checked').length;
+          document.getElementById('selectCount').innerText = '선택 ' + checked + ' / 전체 ' + total;
+          const label = '승인 및 발송 (' + checked + '개)';
+          document.getElementById('submitBtn').innerText = label;
+          document.getElementById('approveBtnTop').innerText = label;
+        }
+        function selectAll(checked) {
+          document.querySelectorAll('input[name=sel]').forEach(function(cb) {
+            cb.checked = checked;
+            toggleExclReason(cb);
+          });
+          updateSelectCount();
+        }
+        // 체크 해제된(=제외된) 기사에서만 제외사유 입력란을 보여준다.
+        function toggleExclReason(cb) {
+          const wrap = cb.closest('.card').querySelector('.exclReasonWrap');
+          if (wrap) wrap.style.display = cb.checked ? 'none' : 'block';
+        }
+        document.querySelectorAll('input[name=sel]').forEach(function(cb) {
+          cb.addEventListener('change', function() { toggleExclReason(cb); updateSelectCount(); });
+        });
+        updateSelectCount();
+
+        // 현재 체크 해제된 항목 중, 사유를 입력한 것만 {sheetRow: 사유} 형태로 수집.
+        function collectExclusionReasons() {
+          const reasons = {};
+          document.querySelectorAll('.exclReasonInput').forEach(function(ta) {
+            const card = ta.closest('.card');
+            const cb = card.querySelector('input[name=sel]');
+            const text = ta.value.trim();
+            if (!cb.checked && text) reasons[ta.dataset.row] = text;
+          });
+          return reasons;
+        }
 
         function badgeClass(status, conclusion) {
           if (status === 'in_progress' || status === 'queued') return 'badge-progress';
@@ -473,6 +559,7 @@ function doGet(e) {
           setApproveButtonsDisabled(true);
           document.getElementById('status').innerText = '처리 중입니다...';
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
+          const exclusionReasons = collectExclusionReasons();
           google.script.run
             .withSuccessHandler(function(res) {
               setApproveButtonsDisabled(false);
@@ -488,7 +575,7 @@ function doGet(e) {
               setApproveButtonsDisabled(false);
               document.getElementById('status').innerText = '❌ 오류: ' + err.message;
             })
-            .approveSelection(selected);
+            .approveSelection(selected, exclusionReasons);
         }
       </script>
     </body>
@@ -522,19 +609,30 @@ function rerunCollectAction() {
   }
 }
 
-/** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거. */
-function approveSelection(selectedRows) {
+/** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거.
+ *  exclusionReasons: {sheetRow: "사유텍스트"} — 체크 해제한 항목 중 사용자가 선택적으로
+ *  입력한 제외 사유. "사용자제외사유" 컬럼이 없는 구버전 Sheet에서는 조용히 건너뛴다. */
+function approveSelection(selectedRows, exclusionReasons) {
   try {
     const rowsSet = new Set((selectedRows || []).map(Number));
+    exclusionReasons = exclusionReasons || {};
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = ss.getSheetByName(SHEET_RAW);
     const headers = sheet.getRange(RAW_HEADER_ROW, 1, 1, sheet.getLastColumn()).getValues()[0];
     const selectedCol = headers.indexOf('최종선택') + 1;
+    const userExcludeReasonCol = headers.indexOf(USER_EXCLUDE_REASON_COL_) + 1;  // 0이면 컬럼 없음
     const lastRow = sheet.getLastRow();
 
     for (let row = RAW_HEADER_ROW + 1; row <= lastRow; row++) {
       sheet.getRange(row, selectedCol).setValue(rowsSet.has(row) ? 'V' : '');
+      if (userExcludeReasonCol > 0) {
+        const reason = exclusionReasons[row];
+        if (reason) sheet.getRange(row, userExcludeReasonCol).setValue(reason);
+      }
+    }
+    if (userExcludeReasonCol === 0 && Object.keys(exclusionReasons).length > 0) {
+      Logger.log(`⚠️ '${USER_EXCLUDE_REASON_COL_}' 컬럼이 Sheet에 없어 제외사유 ${Object.keys(exclusionReasons).length}건을 저장하지 못했습니다. 헤더에 열을 추가하세요.`);
     }
 
     // "승인 및 발송"은 사람이 직접 누르는 명시적 행동이므로, 오늘 이미 발송했더라도

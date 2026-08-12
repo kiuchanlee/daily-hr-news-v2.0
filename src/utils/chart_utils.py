@@ -154,16 +154,43 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     step = max(1, len(dates) // 6)
     tick_idx = x_idx[::step]
     if tick_idx[-1] != x_idx[-1]:  # 가장 최근(오늘) 날짜가 thinning으로 빠지면 항상 다시 포함
+        # 바로 앞 라벨과 너무 가까우면(예: 원/달러처럼 데이터 포인트 수가 딱 안 맞아떨어지는
+        # 경우) 겹쳐 보이므로, 그 경우엔 앞 라벨을 빼고 최신 날짜로 교체한다.
+        min_gap = max(1, step // 2)
+        if len(tick_idx) > 1 and (x_idx[-1] - tick_idx[-1]) < min_gap:
+            tick_idx = tick_idx[:-1]
         tick_idx = tick_idx + [x_idx[-1]]
     ax.set_xticks(tick_idx)
     ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
 
     ax.tick_params(axis="y", labelsize=14)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
+    value_fmt = _format_man if title == "삼성화재 주가" else (lambda v: f"{v:,.0f}")
     if title == "삼성화재 주가":
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_man(v)))  # 만원 단위 (70만, 67.5만)
     else:
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
+
+    # 최고점/최저점 값 라벨. 위아래로 그릴 공간을 미리 넉넉히 확보해서(y축 여백) 그래프
+    # 밖으로 잘리거나 선/마커와 겹치지 않게 한다.
+    ymin, ymax = min(values), max(values)
+    yr = (ymax - ymin) or (abs(ymax) * 0.05 or 1)
+    ax.set_ylim(ymin - yr * 0.12, ymax + yr * 0.18)
+
+    max_i = values.index(ymax)
+    min_i = values.index(ymin)
+    ax.annotate(value_fmt(values[max_i]), (x_idx[max_i], values[max_i]),
+                textcoords="offset points", xytext=(0, 9), ha="center",
+                fontsize=11, fontweight="bold", color="#C0392B")
+    if min_i != max_i:
+        ax.annotate(value_fmt(values[min_i]), (x_idx[min_i], values[min_i]),
+                    textcoords="offset points", xytext=(0, -13), ha="center",
+                    fontsize=11, fontweight="bold", color="#2F5597")
+
+    # 보조 그리드라인 (x/y축 눈금 기준, 데이터 선보다 뒤로 깔림)
+    ax.grid(True, axis="both", color="#D9D9D9", linewidth=0.6, alpha=0.7)
+    ax.set_axisbelow(True)
+
     fig.tight_layout()
 
     buf = io.BytesIO()
