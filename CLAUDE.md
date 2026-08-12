@@ -103,5 +103,5 @@ matplotlib 폰트 매니저에 나눔고딕을 등록.
 
 ## 관련 문서
 - `README.md` — 설정/실행 방법
-- `contetn_report/progress_notes.md` (별도 로컬 저장소) — 이 프로젝트가 나오기 전까지의
-  의사결정 히스토리 (news_bot.py 스탠드얼론 스크립트와의 관계 등)
+- `hra_news_report/progress_notes.md` (별도 로컬 저장소, 구 `contetn_report`) — 이 프로젝트가
+  나오기 전까지의 의사결정 히스토리 (news_bot.py 스탠드얼론 스크립트는 2026-08-12 삭제됨)
