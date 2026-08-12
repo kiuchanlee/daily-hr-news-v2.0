@@ -336,7 +336,12 @@ function doGet(e) {
       <title>HR 뉴스 승인</title>
       <style>
         * { box-sizing: border-box; }
-        html, body { margin:0; width:100%; max-width:100%; overflow-x:hidden; }
+        /* html/body에 overflow-x:hidden을 걸면 CSS 스펙상 overflow-y가 auto로 강제 변환되어
+           body가 별도 스크롤 컨테이너가 되어버리고, 그 안에서 position:sticky가 뷰포트가 아닌
+           애매한 컨테이너 기준으로 동작해 모바일 Safari에서 깨지는 경우가 많다 (선택카운터바가
+           스크롤해도 고정이 안 되던 원인). 가로 스크롤 방지는 아래 각 텍스트 요소의
+           word-break/overflow-wrap으로 충분히 처리되므로 여기서는 지정하지 않는다. */
+        html, body { margin:0; width:100%; max-width:100%; }
         body { font-family: -apple-system, 'Malgun Gothic', sans-serif; padding:16px; background:#F5F7FA;
                font-size:16px; }
         h1 { font-size:21px; color:#0A1F44; margin-bottom:4px; }
