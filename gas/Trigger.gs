@@ -247,7 +247,7 @@ function readCandidates_() {
 
   const col = {
     headline: headers.indexOf('헤드라인'),
-    summary: headers.indexOf('요약'),
+    summary: headers.indexOf('네이버요약'),
     source: headers.indexOf('매체명'),
     date: headers.indexOf('일자'),
     url: headers.indexOf('URL'),

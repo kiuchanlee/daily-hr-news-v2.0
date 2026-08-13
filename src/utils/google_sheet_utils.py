@@ -86,8 +86,10 @@ def replace_today_and_append(sheet_id, sheet_name, header: list, today_str: str,
     worksheet = get_or_create_worksheet(sheet_id, sheet_name)
     existing = worksheet.get_all_values()
 
-    # 기존 헤더 판별: 첫 행이 우리가 쓰려는 헤더와 같으면 헤더로 간주하고 건너뜀
-    body = existing[1:] if existing and existing[0] == header else existing
+    # 기존 헤더 판별: 첫 셀이 헤더의 첫 컬럼명(예: "날짜")과 같으면 헤더로 간주하고 건너뜀.
+    # (전체 일치 비교였을 때는 컬럼을 추가/변경할 때마다 구버전 헤더 행이 데이터로 오인되어
+    #  한 줄 잔재로 남는 문제가 있었음 — 첫 셀만 비교하면 헤더 확장에도 안전)
+    body = existing[1:] if existing and existing[0] and str(existing[0][0]).strip() == str(header[0]).strip() else existing
 
     kept_old_rows = [
         row for row in body

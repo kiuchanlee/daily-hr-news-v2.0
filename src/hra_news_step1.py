@@ -66,7 +66,7 @@ def main():
     if df.empty or "URL" not in df.columns:
         log_info("⚠️ 처리할 데이터 0건 → 빈 결과 저장")
         empty_df = pd.DataFrame(columns=["키워드", "일자", "헤드라인",
-                                          "요약", "매체명", "URL", "row_id",
+                                          "네이버요약", "매체명", "URL", "row_id",
                                           "중요도", "최종선택", "선정이유"])
         empty_df.to_csv(output_file, index=False, encoding="utf-8-sig")
         return

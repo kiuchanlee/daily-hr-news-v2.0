@@ -96,11 +96,11 @@ def main():
     news_items = [
         {
             "headline": row.get("헤드라인", ""),
-            "shortSummary": row.get("요약", ""),
+            "shortSummary": row.get("네이버요약", ""),
             "source": row.get("매체명", ""),
             "date": row.get("일자", ""),
             "url": row.get("URL", ""),
-            "summary": row.get("요약결과", ""),
+            "summary": row.get("GPT요약", ""),
         }
         for _, row in selected_df.iterrows()
     ]

@@ -27,7 +27,7 @@ def get_candidates() -> list:
                 continue
             media = str(row.get("매체명", ""))
             date = str(row.get("일자", "") or "")[:10]
-            preview = str(row.get("요약", "") or "").strip()
+            preview = str(row.get("네이버요약", "") or "").strip()
             is_selected = str(row.get("최종선택", "")).strip() == "V"
             rows.append((headline, media, date, preview, is_selected))
         return rows

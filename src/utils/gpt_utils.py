@@ -252,7 +252,7 @@ def deduplicate_with_gpt_mini(df: pd.DataFrame, batch_size: int = 30) -> pd.Data
         lines = []
         for i, row in batch_df.iterrows():
             headline = str(row.get("헤드라인", ""))[:80]
-            summary  = str(row.get("요약", ""))[:150]
+            summary  = str(row.get("네이버요약", ""))[:150]
             media    = str(row.get("매체명", ""))
             lines.append(f"{i+1}. [{media}] {headline} | {summary}")
 
@@ -486,7 +486,7 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
     lines = []
     for pos, (_, row) in enumerate(batch_df.iterrows()):
         headline = str(row.get("헤드라인", ""))[:80]
-        summary  = str(row.get("요약", ""))[:250]
+        summary  = str(row.get("네이버요약", ""))[:250]
         media    = str(row.get("매체명", ""))
         lines.append(f"{pos + 1}. [{media}] 제목: {headline}\n   요약: {summary}")
 
@@ -558,7 +558,7 @@ def _dedup_selected(df_selected: pd.DataFrame) -> set:
     lines = []
     for pos, (_, row) in enumerate(df_selected.iterrows()):
         headline = str(row.get("헤드라인", ""))[:80]
-        summary  = str(row.get("요약", ""))[:150]
+        summary  = str(row.get("네이버요약", ""))[:150]
         media    = str(row.get("매체명", ""))
         lines.append(f"{pos + 1}. [{media}] {headline} | {summary}")
 
@@ -704,7 +704,7 @@ E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 �
 
 
 def explain_final_decisions(df: pd.DataFrame, selected_col: str = "최종선택",
-                              headline_col: str = "헤드라인", summary_col: str = "요약",
+                              headline_col: str = "헤드라인", summary_col: str = "네이버요약",
                               reason_col: str = "선정이유", batch_size: int = 40) -> pd.DataFrame:
     """승인 완료 후(Job2), 이유가 비어있는 행만 GPT-4o-mini가 최종 선택/제외 결정의
     이유를 짧게 채운다. 이미 이유가 있는 행(수집 단계에서 GPT가 남긴 것)은 건드리지 않음."""
@@ -782,7 +782,7 @@ RANKING_SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 HR 애�
 
 
 def rank_top_priorities(df: pd.DataFrame, selected_col: str = "최종선택",
-                         headline_col: str = "헤드라인", summary_col: str = "요약",
+                         headline_col: str = "헤드라인", summary_col: str = "네이버요약",
                          priority_col: str = "우선순위", top_n: int = 15) -> pd.DataFrame:
     """최종선택=V인 후보들에 대해 GPT가 Top N 우선순위(1~N)를 매겨 priority_col에 기록.
     나머지 행(미선택 또는 순위 밖)은 빈 문자열. 실패 시 컬럼만 비운 채 df 그대로 반환."""

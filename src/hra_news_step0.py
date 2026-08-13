@@ -51,7 +51,7 @@ def search_naver_news_single(query, client_id, client_secret, start_date, displa
                 "검색어": query,
                 "제목": html.unescape(item['title'].replace('<b>', '').replace('</b>', '')),
                 "URL": item['link'],
-                "요약": html.unescape(item['description'].replace('<b>', '').replace('</b>', '')),
+                "네이버요약": html.unescape(item['description'].replace('<b>', '').replace('</b>', '')),
                 "날짜": pub_date.strftime("%Y-%m-%d"),
                 "매체명": press_domain  # Step 1 매핑용 도메인 저장
             })
@@ -238,7 +238,7 @@ def main():
             "키워드": final_df["검색어"],
             "일자": final_df["날짜"],
             "헤드라인": final_df["제목"],
-            "요약": final_df["요약"],
+            "네이버요약": final_df["네이버요약"],
             "매체명": final_df["매체명"],
             "URL": final_df["URL"]
         })

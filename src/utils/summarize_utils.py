@@ -96,7 +96,7 @@ def call_gpt_summary(content: str) -> str:
                 return "요약 실패"
 
 
-def summarize_selected_articles(df, content_col="본문", selected_col="최종선택", summary_col="요약결과"):
+def summarize_selected_articles(df, content_col="본문", selected_col="최종선택", summary_col="GPT요약"):
     """최종선택=V이고 아직 요약 안 된 기사만 GPT로 요약. df를 그대로 수정해서 반환.
     (GAS의 summarizeImportantArticlesFromSheet와 동일하게, 이미 요약된 건 재호출하지 않음
      → 시트에서 V를 추가/제거만 한 뒤 재실행해도 비용이 최소화됨)"""
