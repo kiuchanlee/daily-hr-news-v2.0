@@ -14,7 +14,7 @@ from tqdm import tqdm
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
-from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED
+from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED, now_kst
 
 EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
 
@@ -76,7 +76,20 @@ def main():
     sheet_id = os.getenv("SHEET_ID")
     if sheet_id:
         try:
-            upload_df = df[selected_mask].drop(columns=["row_id", "중요도"], errors="ignore")
+            upload_df = df[selected_mask].drop(columns=["구분", "row_id", "중요도"], errors="ignore")
+
+            # 컬럼 순서 고정 (2026-08-13 사용자 지정): 수집 필드 → GPT 판단 필드 → 사람/발송 필드.
+            # 요약결과(step3가 채움)/사용자제외사유(웹앱이 채움)는 여기서 빈 컬럼으로 미리 만들어
+            # 자리를 잡아둔다 — 안 만들면 나중에 그 컬럼들이 맨 뒤에 붙어 순서가 매번 달라짐.
+            SHEET_COLUMN_ORDER = ["키워드", "일자", "헤드라인", "요약", "매체명", "URL",
+                                   "확신도", "우선순위", "선정이유", "GPT추천", "최종선택",
+                                   "본문", "요약결과", "사용자제외사유"]
+            for col in SHEET_COLUMN_ORDER:
+                if col not in upload_df.columns:
+                    upload_df[col] = ""
+            extra_cols = [c for c in upload_df.columns if c not in SHEET_COLUMN_ORDER]
+            upload_df = upload_df[SHEET_COLUMN_ORDER + extra_cols]
+
             upload_to_google_sheet(upload_df, sheet_id, SHEET_RAW)
             log_info(f"📤 Google Sheets 업로드 완료: {len(upload_df)}건 (GPT 추천분만)")
         except Exception as e:
@@ -86,7 +99,7 @@ def main():
         try:
             excluded_df = df[~selected_mask]
             if not excluded_df.empty:
-                today_str = datetime.now().strftime("%Y-%m-%d")
+                today_str = now_kst().strftime("%Y-%m-%d")
                 # GPT추천여부/확신도: 나중에 "GPT가 추천했지만 캡 초과로 잘린 것"과
                 # "애초에 추천 안 된 것"을 구분해 recall 분석할 수 있게 영구 기록
                 excl_rows = [

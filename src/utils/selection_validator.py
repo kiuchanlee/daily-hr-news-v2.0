@@ -5,7 +5,7 @@
 
 import pandas as pd
 from utils.logger import log_info, log_error
-from utils.pipeline_config import SHEET_ID, SHEET_HISTORY
+from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
 from utils.gpt_utils import cluster_by_tfidf
 
 NOVELTY_LOOKBACK_DAYS = 3
@@ -28,7 +28,7 @@ def _recent_history_headlines(lookback_days: int = NOVELTY_LOOKBACK_DAYS):
         return []
 
     body = values[1:] if values[0] and values[0][0] == "날짜" else values
-    cutoff = datetime.now() - timedelta(days=lookback_days)
+    cutoff = now_kst() - timedelta(days=lookback_days)
 
     headlines = []
     for row in body:

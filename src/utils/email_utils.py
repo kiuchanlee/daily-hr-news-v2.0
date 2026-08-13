@@ -10,7 +10,7 @@ from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 from email.utils import formatdate
 
-from utils.pipeline_config import COLORS, EMAIL_WIDTH, ENABLE_CHARTS
+from utils.pipeline_config import COLORS, EMAIL_WIDTH, ENABLE_CHARTS, now_kst
 from utils.logger import log_info, log_error
 
 C = COLORS
@@ -268,7 +268,7 @@ def build_email_body(formatted_date: str, news_items: list, market_groups: dict,
 
 def get_formatted_date_for_tomorrow() -> tuple[str, str]:
     """GAS 원본과 동일하게 '내일(발송 대상일)' 날짜를 제목/헤더에 사용."""
-    target = datetime.now() + timedelta(days=1)
+    target = now_kst() + timedelta(days=1)
     day_kor = _day_kor(target)
     formatted = f"{target.month}월 {target.day}일 ({day_kor})"
     subject = f"[{target.month}/{target.day}({day_kor})] HR 소식 및 금융시장 동향"

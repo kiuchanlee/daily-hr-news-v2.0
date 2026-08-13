@@ -5,6 +5,7 @@ from gspread_dataframe import set_with_dataframe, get_as_dataframe
 from google.oauth2.service_account import Credentials
 import gspread
 from datetime import datetime
+from utils.pipeline_config import now_kst
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file("creds.json", scopes=SCOPES)
@@ -16,7 +17,7 @@ def upload_to_google_sheet(df, sheet_id, sheet_name):
     worksheet = sheet.worksheet(sheet_name)
     worksheet.batch_clear(["A3:Z"])
     set_with_dataframe(worksheet, df, row=3, col=1)
-    worksheet.update("A2", [[f"업데이트 시각: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]])
+    worksheet.update("A2", [[f"업데이트 시각: {now_kst().strftime('%Y-%m-%d %H:%M:%S')} (KST)"]])
     print("✅ Google 스프레드시트 저장 완료!")
 
 

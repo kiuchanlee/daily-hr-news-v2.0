@@ -19,7 +19,7 @@ from datetime import datetime
 from utils.logger import log_info, log_error
 from utils.pipeline_config import (
     SHEET_ID, SHEET_RAW, SHEET_MARKET, SHEET_HISTORY,
-    EMAIL_RECIPIENTS, ENABLE_CHARTS, TEST_MODE, categorize_article,
+    EMAIL_RECIPIENTS, ENABLE_CHARTS, TEST_MODE, categorize_article, now_kst,
 )
 from utils.google_sheet_utils import (
     read_sheet_as_dataframe, write_sheet_from_dataframe,
@@ -60,7 +60,7 @@ def main():
         log_info("🧪 테스트 모드: 중복발송 가드 무시 / 발송이력·퓨샷·선별품질로그 갱신 스킵 / "
                  "제목 [TEST] / 수신자는 첫 번째 주소만")
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_kst().strftime("%Y-%m-%d")
     if not TEST_MODE and not args.force and sheet_has_date_entry(SHEET_ID, SHEET_HISTORY, today_str):
         log_error(f"⚠️ 오늘({today_str}) 이미 발송 기록이 있습니다. 중복발송 방지로 중단합니다. "
                    f"강제로 다시 보내려면 --force 옵션을 쓰세요.")

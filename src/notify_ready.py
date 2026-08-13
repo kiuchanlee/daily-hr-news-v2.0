@@ -9,7 +9,7 @@ import sys
 from datetime import datetime
 
 from utils.logger import log_info, log_error
-from utils.pipeline_config import EMAIL_RECIPIENTS, SHEET_ID, SHEET_RAW
+from utils.pipeline_config import EMAIL_RECIPIENTS, SHEET_ID, SHEET_RAW, now_kst
 from utils.email_utils import send_html_email
 from utils.google_sheet_utils import read_sheet_as_dataframe
 from hra_news_step3_send import build_smtp_config_from_env
@@ -37,7 +37,7 @@ def get_candidates() -> list:
 
 
 def build_notification_html(candidates: list, approval_url: str) -> str:
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_kst().strftime("%Y-%m-%d")
     candidate_count = len(candidates) if candidates else "?"
 
     link_html = (

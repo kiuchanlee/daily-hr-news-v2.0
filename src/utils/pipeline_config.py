@@ -4,6 +4,17 @@
 
 import os
 import re
+from datetime import datetime, timezone, timedelta
+
+# 한국시간(KST, UTC+9 고정 — 서머타임 없음). GitHub Actions 러너가 UTC라서 datetime.now()를
+# 그대로 쓰면 "업데이트 시각"은 물론 발송이력/제외후보/퓨샷의 날짜 스탬프까지 전부 어긋난다
+# (운영 시간대 15~18시 KST에는 우연히 같은 날짜라 티가 안 났지만, 밤 실행 시 하루 밀림).
+KST = timezone(timedelta(hours=9))
+
+
+def now_kst() -> datetime:
+    """한국시간 기준 현재 시각 (naive datetime — 기존 코드가 naive 연산을 하므로 tzinfo 제거)."""
+    return datetime.now(KST).replace(tzinfo=None)
 
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_RAW = os.getenv("SHEET_RAW", "API수집결과")   # GPT 추천 상위 MAX_SELECTED건만 (구 이름: 네이버API(첨부파일용))

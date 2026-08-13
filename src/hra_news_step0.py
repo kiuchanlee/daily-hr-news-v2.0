@@ -11,6 +11,7 @@ import sys
 
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
+from utils.pipeline_config import now_kst
 
 def search_naver_news_single(query, client_id, client_secret, start_date, display=300):
     """개별 쿼리에 대한 검색 수행"""
@@ -193,7 +194,7 @@ def main():
     output_file = os.path.join(output_dir, get_today_filename("step0_raw.csv"))
 
     # 시작 날짜 기준 (타임존 naive)
-    start_date = (datetime.now() - timedelta(days=1)).date()
+    start_date = (now_kst() - timedelta(days=1)).date()
 
     # 테스트 모드: KEYWORD_LIMIT env가 있으면 키워드 목록 앞 N개만 사용
     # (collect.yml의 test_mode 체크박스가 KEYWORD_LIMIT=10을 주입 — 전체 파이프라인을
@@ -232,8 +233,8 @@ def main():
         final_df = final_df[final_df["URL"].str.contains("n.news.naver.com", na=False)].reset_index(drop=True)
         
         # Step 1에서 기대하는 최종 컬럼 구조로 재편성
+        # ("구분" 컬럼은 항상 빈 값으로만 들어가던 구 스키마 잔재라 2026-08-13 제거)
         df_out = pd.DataFrame({
-            "구분": "",
             "키워드": final_df["검색어"],
             "일자": final_df["날짜"],
             "헤드라인": final_df["제목"],

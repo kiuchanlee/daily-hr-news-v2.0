@@ -12,7 +12,7 @@ from datetime import datetime, timedelta  # timedelta: 퓨샷 보관기한 및 7
 
 from utils.logger import log_info, log_error
 from utils.google_sheet_utils import replace_today_and_append
-from utils.pipeline_config import SHEET_ID, SHEET_HISTORY
+from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
 
 HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도", "우선순위"]
 SHEET_QUALITY_LOG = "선별품질로그"
@@ -84,7 +84,7 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
     다만 사용자가 사유를 직접 입력한 경우는 GPT추천 여부와 무관하게 항상 bad로 남긴다 —
     사람이 일부러 사유까지 남긴 건 확실히 의미 있는 신호이기 때문. GPT추천 컬럼이 없는
     (이전 버전) Sheet에서는 이 좁히기를 적용할 수 없으므로 예전처럼 전체 미선택을 bad로 본다."""
-    today = datetime.now()
+    today = now_kst()
     today_str = today.strftime("%Y-%m-%d")
 
     data = _load_json()
@@ -136,7 +136,7 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
     누적 기록은 그대로 유지된다 (replace_today_and_append).
     GPT추천여부/확신도: API수집결과는 매일 지워지는 스테이징이라, GPT 판단의 영구 기록은
     여기(발송이력)와 제외후보 탭이 유일 — 나중에 확신도별 정확도 분석의 원천 데이터."""
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today_str = now_kst().strftime("%Y-%m-%d")
     selected = df[df[selected_col].astype(str).str.strip() == "V"]
     if selected.empty:
         log_info("발송이력에 추가할 승인 기사가 없습니다.")
@@ -211,7 +211,7 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
         log_info(f"ℹ️ '{gpt_col}' 컬럼이 없어 선별품질로그를 건너뜁니다 (신규 Sheet부터 기록됨).")
         return
 
-    today = datetime.now()
+    today = now_kst()
     today_str = today.strftime("%Y-%m-%d")
     gpt_v = df[gpt_col].astype(str).str.strip() == "V"
     final_v = df[selected_col].astype(str).str.strip() == "V"

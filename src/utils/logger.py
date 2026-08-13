@@ -2,6 +2,7 @@
 
 import os
 from datetime import datetime
+from utils.pipeline_config import now_kst
 
 def log_info(message):
     _log(message, level="INFO")
@@ -10,11 +11,11 @@ def log_error(message):
     _log(message, level="ERROR")
 
 def _log(message, level="INFO"):
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = now_kst().strftime("%Y-%m-%d")
     log_dir = "logs"
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, f"{today}.log")
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = now_kst().strftime("%Y-%m-%d %H:%M:%S")
     full_message = f"[{level}] {timestamp} - {message}"
 
     # 출력 안전 처리
