@@ -1,4 +1,4 @@
-# daily-hr-news-v2
+# daily-hr-news-v2.0
 
 기존 `daily-hr-news-scraping`(GitHub Actions) + Google Apps Script 파이프라인을 Python
 단일 코드베이스로 통합한 버전. GAS는 "시간기반 트리거 + 모바일 승인 웹앱" 역할만 남고,

@@ -26,7 +26,7 @@
  */
 
 const GITHUB_OWNER = 'kiuchanlee';
-const GITHUB_REPO = 'daily-hr-news-v2';
+const GITHUB_REPO = 'daily-hr-news-v2.0';  // 2026-08-13 저장소 이름 변경 (구: daily-hr-news-v2)
 
 const SHEET_RAW = 'API수집결과';
 const SHEET_HISTORY = '발송이력';
