@@ -382,10 +382,47 @@ FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 MAX_EXTRA_EXAMPLES_PER_SIDE = 40  # good/bad 각각 최근 N개까지만 프롬프트에 포함
 
 
-def _load_extra_fewshot_examples() -> tuple[List[tuple], List[tuple]]:
+def _select_relevant_examples(entries: list, today_headlines: List[str], cap: int) -> List[tuple]:
+    """누적 예시 중 오늘 후보와 관련 있는 것을 골라 (헤드라인, 이유) 쌍으로 반환.
+
+    선택 규칙 (2026-08-13 개선):
+    - user_provided(사람이 웹앱에서 직접 제외사유를 입력한 예시)는 가장 값진 신호이므로
+      cap과 무관하게 항상 포함.
+    - 나머지는 "최근 N건"이 아니라 오늘 후보 헤드라인과의 TF-IDF 유사도 상위 N건 —
+      그날 뉴스와 무관한 예시가 프롬프트를 차지하던 문제 해소. 오늘 후보가 없거나
+      벡터화가 실패하면 기존 방식(최근 N건)으로 폴백."""
+    always = [(e.get("headline", ""), e.get("reason", "")) for e in entries
+              if e.get("headline") and e.get("user_provided")]
+    rest_entries = [e for e in entries if e.get("headline") and not e.get("user_provided")]
+
+    def to_pairs(items):
+        return [(e.get("headline", ""), e.get("reason", "")) for e in items]
+
+    if not rest_entries or not today_headlines:
+        return always + to_pairs(rest_entries[-cap:])
+
+    try:
+        norm = lambda h: re.sub(r"[\s\W]+", "", str(h))
+        example_texts = [norm(e["headline"]) for e in rest_entries]
+        today_texts = [norm(h) for h in today_headlines if str(h).strip()]
+        vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4))
+        matrix = vectorizer.fit_transform(example_texts + today_texts)
+        ex_m, today_m = matrix[:len(example_texts)], matrix[len(example_texts):]
+        # 각 예시의 점수 = 오늘 후보들과의 최대 코사인 유사도
+        sims = (ex_m @ today_m.T).max(axis=1).toarray().ravel()
+        top_idx = sims.argsort()[::-1][:cap]
+        picked = [rest_entries[i] for i in sorted(top_idx)]  # 원래 순서 유지
+        return always + to_pairs(picked)
+    except Exception as e:
+        log_error(f"⚠️ 유사도 기반 예시 선택 실패({e}) → 최근 {cap}건 방식으로 폴백")
+        return always + to_pairs(rest_entries[-cap:])
+
+
+def _load_extra_fewshot_examples(today_headlines: List[str] | None = None) -> tuple[List[tuple], List[tuple]]:
     """data/fewshot_examples.json에서 누적된 (헤드라인, 이유) 예시를 읽어온다.
     형식: {"good": [{"headline": "...", "reason": "...", "date": "YYYY-MM-DD"}, ...], "bad": [...]}
-    없거나 깨져 있으면 빈 리스트 반환 (기존 하드코딩 예시만으로도 정상 동작)."""
+    없거나 깨져 있으면 빈 리스트 반환 (기존 하드코딩 예시만으로도 정상 동작).
+    today_headlines가 주어지면 오늘 후보와 유사한 예시 위주로 선택 (_select_relevant_examples)."""
     if not os.path.exists(FEWSHOT_JSON_PATH):
         return [], []
     try:
@@ -395,11 +432,11 @@ def _load_extra_fewshot_examples() -> tuple[List[tuple], List[tuple]]:
         log_error(f"⚠️ fewshot_examples.json 로드 실패: {e} → 하드코딩 예시만 사용")
         return [], []
 
-    def to_pairs(entries):
-        pairs = [(e.get("headline", ""), e.get("reason", "")) for e in entries if e.get("headline")]
-        return pairs[-MAX_EXTRA_EXAMPLES_PER_SIDE:]  # 최근 항목 위주로 상한
-
-    return to_pairs(data.get("good", [])), to_pairs(data.get("bad", []))
+    today_headlines = today_headlines or []
+    return (
+        _select_relevant_examples(data.get("good", []), today_headlines, MAX_EXTRA_EXAMPLES_PER_SIDE),
+        _select_relevant_examples(data.get("bad", []), today_headlines, MAX_EXTRA_EXAMPLES_PER_SIDE),
+    )
 
 
 # ─────────────────────────────────────────────
@@ -407,10 +444,11 @@ def _load_extra_fewshot_examples() -> tuple[List[tuple], List[tuple]]:
 # 선별 우선순위 + 화이트리스트 + 좋은/나쁜 예시
 # (하드코딩된 기본 예시 + 매일 자동 누적되는 예시를 합쳐서 사용)
 # ─────────────────────────────────────────────
-def _build_fewshot_prompt() -> str:
-    extra_good, extra_bad = _load_extra_fewshot_examples()
+def _build_fewshot_prompt(today_headlines: List[str] | None = None) -> str:
+    extra_good, extra_bad = _load_extra_fewshot_examples(today_headlines)
     if extra_good or extra_bad:
-        log_info(f"📚 자동 누적 퓨샷 예시 반영: 좋은예시 +{len(extra_good)}건, 나쁜예시 +{len(extra_bad)}건")
+        log_info(f"📚 자동 누적 퓨샷 예시 반영: 좋은예시 +{len(extra_good)}건, 나쁜예시 +{len(extra_bad)}건"
+                 + (" (오늘 후보 유사도 기반 선택)" if today_headlines else ""))
 
     good_examples = "\n".join(
         [f'  - 제목: "{h}"\n    → 선정 이유: {r}' for h, r in FEW_SHOT_GOOD + extra_good]
@@ -615,7 +653,7 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
     if df.empty:
         return df
 
-    system_prompt = _build_fewshot_prompt()
+    system_prompt = _build_fewshot_prompt(today_headlines=df["헤드라인"].fillna("").astype(str).tolist())
     candidates = df.copy().reset_index(drop=True)
     candidates["최종선택"] = ""
     candidates["선정이유"] = ""
