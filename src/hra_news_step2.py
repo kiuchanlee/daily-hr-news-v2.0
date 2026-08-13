@@ -16,7 +16,7 @@ from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
 from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED
 
-EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유"]
+EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
 
 
 def get_naver_news_body(url: str) -> str:
@@ -87,9 +87,12 @@ def main():
             excluded_df = df[~selected_mask]
             if not excluded_df.empty:
                 today_str = datetime.now().strftime("%Y-%m-%d")
+                # GPT추천여부/확신도: 나중에 "GPT가 추천했지만 캡 초과로 잘린 것"과
+                # "애초에 추천 안 된 것"을 구분해 recall 분석할 수 있게 영구 기록
                 excl_rows = [
                     [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
-                     str(r.get("URL", "")), str(r.get("선정이유", "") or "")]
+                     str(r.get("URL", "")), str(r.get("선정이유", "") or ""),
+                     str(r.get("GPT추천", "") or ""), str(r.get("확신도", "") or "")]
                     for _, r in excluded_df.iterrows()
                 ]
                 replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows)

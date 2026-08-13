@@ -254,6 +254,7 @@ function readCandidates_() {
     selected: headers.indexOf('최종선택'),
     reason: headers.indexOf('선정이유'),
     userExcludeReason: headers.indexOf(USER_EXCLUDE_REASON_COL_),  // 없는(구버전) Sheet면 -1
+    priority: headers.indexOf('우선순위'),  // GPT 2차 랭킹 (없는 구버전 Sheet면 -1)
   };
 
   const rows = values.map((row, i) => ({
@@ -266,12 +267,18 @@ function readCandidates_() {
     selected: String(row[col.selected] || '').trim() === 'V',
     reason: row[col.reason],
     userExcludeReason: col.userExcludeReason >= 0 ? String(row[col.userExcludeReason] || '') : '',
+    priority: col.priority >= 0 ? parseInt(String(row[col.priority] || '').trim(), 10) || 0 : 0,  // 0 = 순위 없음
   }));
 
-  // 선택된(V) 것을 먼저, 미선택 것을 나중에 — 그 안에서는 원래 순서 유지 (stable sort)
+  // 정렬: 선택된(V) 것 먼저 → 그 안에서 우선순위(1이 맨 위, 순위 없으면 뒤로) → 원래 순서 유지
   const sorted = rows
     .map((r, i) => ({ r, i }))
-    .sort((a, b) => (a.r.selected === b.r.selected) ? a.i - b.i : (a.r.selected ? -1 : 1))
+    .sort((a, b) => {
+      if (a.r.selected !== b.r.selected) return a.r.selected ? -1 : 1;
+      const pa = a.r.priority || 9999, pb = b.r.priority || 9999;  // 순위 없음은 맨 뒤
+      if (pa !== pb) return pa - pb;
+      return a.i - b.i;
+    })
     .map(({ r }) => r);
 
   // 정렬된 순서 기준 1~N 순번 부여 (체크박스 값인 sheetRow와는 별개)
@@ -308,7 +315,7 @@ function doGet(e) {
       <input type="checkbox" name="sel" value="${r.sheetRow}" ${r.selected ? 'checked' : ''}>
       <div class="card-body">
         <div class="headlineRow">
-          <div class="headline">${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
+          <div class="headline">${r.priority ? `<span class="prioBadge">TOP ${r.priority}</span> ` : ''}${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
           <div class="meta">
             <div class="metaSource">${escapeHtml_(r.source)}</div>
             <div class="metaDate">${escapeHtml_(r.date)}</div>
@@ -378,6 +385,8 @@ function doGet(e) {
         .reasonLabel { font-weight:bold; font-size:12px; margin-bottom:2px; }
         .warnBadge { display:inline-block; background:#FBEAE9; color:#B3261E; font-weight:bold;
                      font-size:12.5px; padding:3px 9px; border-radius:10px; margin:0 6px 4px 0; }
+        .prioBadge { display:inline-block; background:#2F5597; color:#fff; font-weight:bold;
+                     font-size:11.5px; padding:2px 7px; border-radius:8px; vertical-align:2px; }
         .selectBar { position:sticky; top:0; z-index:10; background:#F5F7FA; display:flex;
                      justify-content:space-between; align-items:center; gap:8px; padding:10px 2px;
                      margin-bottom:10px; border-bottom:1px solid #DCE1EC; font-size:14.5px;

@@ -7,7 +7,7 @@ import html
 import pandas as pd
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
-from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt, MEDIA_PRIORITY_MAP
+from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt, rank_top_priorities, MEDIA_PRIORITY_MAP
 from utils.selection_validator import check_novelty_vs_history
 from utils.pipeline_config import MAX_SELECTED
 
@@ -117,6 +117,13 @@ def main():
             df_final.loc[drop_idx, "선정이유"].fillna("").astype(str).str.strip() + " (건수 초과로 자동 제외)"
         ).str.strip()
         log_info(f"✂️ GPT 선택 {selected_count}건 → 상위 {MAX_SELECTED}건만 유지 ({len(drop_idx)}건 자동 제외)")
+
+    # ── 6.7 우선순위 랭킹: 남은 선택분 안에서 "오늘의 핵심 Top 15" 순위 부여 ──
+    # (승인 페이지 정렬 힌트용 — 실패해도 우선순위 컬럼만 비고 이후 흐름 무영향)
+    try:
+        df_final = rank_top_priorities(df_final, top_n=15)
+    except Exception as e:
+        log_error(f"⚠️ 우선순위 랭킹 단계 실패 (무시하고 계속): {e}")
 
     # ── 7. 저장 ───────────────────────────────────
     os.makedirs(today_folder, exist_ok=True)

@@ -473,7 +473,8 @@ E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 �
 # - 전체 행 유지 → Google Sheets에서 최종선택="V" 필터로 조회
 # ─────────────────────────────────────────────
 def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
-    """배치 단위로 GPT-4o가 선별 → {원본인덱스: 이유} 반환 (선택된 것만).
+    """배치 단위로 GPT-4o가 선별 → {원본인덱스: (이유, 확신도)} 반환 (선택된 것만).
+    확신도는 "상"/"중"/"하" 또는 빈 문자열(GPT가 형식을 안 지킨 경우 — 선별에는 영향 없음).
     ⚠️ 한때 "제외된 것도 이유를 남기게" 확장했다가, 배치 전체(60건)에 대해 매번 한 줄씩
     빠짐없이 쓰게 하니 GPT 출력이 길어지고 형식을 벗어나는 경우가 생겨 파싱이 0건으로
     실패하고 폴백이 발동하는 사고가 실제로 발생했음 — 원래의 "선택된 것만" 방식으로
@@ -494,12 +495,13 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
         "기준에 부합하면 건수 제한 없이 모두 선택하세요. 관련 기사를 놓치지 마세요.\n"
         "명확히 무관한 기사(지자체·군·공공기관 개편, 광고성, 중소기업, 단순 행사·통계)만 제외하세요.\n"
         "같은 사건을 다룬 기사가 여러 건이면 가장 대표적인 1건만 선택하세요.\n"
-        "판단 시 제목만 보지 말고 반드시 요약까지 함께 검토하세요.\n\n"
+        "판단 시 제목만 보지 말고 반드시 요약까지 함께 검토하세요.\n"
+        "확신도는 셋 중 하나로만 답하세요 — 상: 기준에 명백히 부합 / 중: 부합하지만 다소 애매 / 하: 경계선(판단이 갈릴 수 있음).\n\n"
         + "\n".join(lines)
         + "\n\n"
         "출력 형식 (번호에 대괄호 붙이지 마세요. 관련 기사가 하나도 없을 때만 아무것도 출력하지 마세요):\n"
-        "번호: 8, 이유: 한 줄 이유\n"
-        "번호: 12, 이유: 한 줄 이유"
+        "번호: 8, 확신도: 상, 이유: 한 줄 이유\n"
+        "번호: 12, 확신도: 중, 이유: 한 줄 이유"
     )
 
     result = {}
@@ -528,7 +530,11 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
                     continue
                 m_reason = re.search(r'이유\s*:\s*(.+)', chunk, re.DOTALL)
                 reason = m_reason.group(1).strip().split("\n")[0].strip() if m_reason else ""
-                result[pos_to_idx[pos]] = reason   # position → 원본 인덱스
+                # 확신도는 부가 정보 — GPT가 형식을 안 지켜서 없더라도 선별 자체는 그대로 진행
+                # (기존 파싱이 형식 이탈로 통째로 실패했던 사고의 교훈: 필수 필드로 만들지 않는다)
+                m_conf = re.search(r'확신도\s*:\s*(상|중|하)', chunk)
+                confidence = m_conf.group(1) if m_conf else ""
+                result[pos_to_idx[pos]] = (reason, confidence)   # position → 원본 인덱스
             return result
         except Exception as e:
             if attempt < 1:
@@ -613,9 +619,10 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
     candidates = df.copy().reset_index(drop=True)
     candidates["최종선택"] = ""
     candidates["선정이유"] = ""
+    candidates["확신도"] = ""
 
     # 1차: 전체를 배치로 쪼개 선별 (전체 후보 빠짐없이 검토)
-    # all_selected: {원본인덱스: 이유} — 선택된 것만 (기존 검증된 방식)
+    # all_selected: {원본인덱스: (이유, 확신도)} — 선택된 것만 (기존 검증된 방식)
     all_selected = {}
     for start in range(0, len(candidates), batch_size):
         batch = candidates.iloc[start:start + batch_size]
@@ -635,10 +642,11 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
 
     # 결과 마킹 (건수 제한 없이 관련된 기사 모두 V)
     # 배치 경계를 넘는 같은 사건 중복은 각 배치에서 이미 1건만 선택됨
-    for idx, reason in all_selected.items():
+    for idx, (reason, confidence) in all_selected.items():
         if idx in candidates.index:
             candidates.at[idx, "최종선택"] = "V"
             candidates.at[idx, "선정이유"] = reason
+            candidates.at[idx, "확신도"] = confidence
 
     selected_count = (candidates["최종선택"] == "V").sum()
     if selected_count > 0:
@@ -747,6 +755,86 @@ def explain_final_decisions(df: pd.DataFrame, selected_col: str = "최종선택"
             continue
 
     log_info(f"📝 최종 결정 사유 분석: {filled}/{len(to_process)}건 채움")
+    return out
+
+
+# ─────────────────────────────────────────────
+# 2차 랭킹: 선별된 후보(최대 MAX_SELECTED건) 안에서 "오늘의 핵심 Top N" 우선순위 부여
+# - 목적: 사람이 승인 페이지에서 뭐부터 봐야 하는지 힌트 + "GPT 1순위 vs 사람의 실제 선택"
+#   일치율을 몇 주간 관찰해 나중에 자동화 판단의 근거로 쓰기 위함
+# - 순수 additive: 실패해도 우선순위 컬럼만 비고 기존 선별/승인/발송 흐름은 그대로
+# - explain_final_decisions와 같은 이유로 JSON 출력 모드만 사용
+# ─────────────────────────────────────────────
+RANKING_SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 HR 애널리스트입니다.
+오늘 선별된 HR 뉴스 후보 목록이 주어집니다. 이 중 HR 임원 보고용 데일리 뉴스레터에
+반드시 들어가야 할 가장 중요한 기사를 우선순위 순으로 최대 {top_n}건 고르세요.
+
+우선순위 판단 기준 (중요한 순):
+1. 삼성 그룹/금융계열사에 직접 영향을 주는 이슈
+2. 기업 전반에 적용되는 노동·고용 정책/법안의 실질적 변화
+3. 금융권·10대 그룹의 인사/조직/보상 관련 구체적 결정(발표·시행 확정)
+4. 산업 전반의 AI·인재 전략 트렌드 중 파급력이 큰 것
+단순 동향/전망성 기사보다 확정된 결정·시행 소식을 우선하세요.
+
+반드시 JSON으로만 출력 (다른 텍스트 없이): {{"ranking": [기사번호, 기사번호, ...]}}
+— 배열 순서가 곧 우선순위(첫 번째가 1순위). 최대 {top_n}건.
+"""
+
+
+def rank_top_priorities(df: pd.DataFrame, selected_col: str = "최종선택",
+                         headline_col: str = "헤드라인", summary_col: str = "요약",
+                         priority_col: str = "우선순위", top_n: int = 15) -> pd.DataFrame:
+    """최종선택=V인 후보들에 대해 GPT가 Top N 우선순위(1~N)를 매겨 priority_col에 기록.
+    나머지 행(미선택 또는 순위 밖)은 빈 문자열. 실패 시 컬럼만 비운 채 df 그대로 반환."""
+    out = df.copy()
+    out[priority_col] = ""
+
+    sel_mask = out[selected_col].astype(str).str.strip() == "V"
+    sel_idx = out.index[sel_mask].tolist()
+    if len(sel_idx) == 0:
+        return out
+    if len(sel_idx) <= 1:
+        out.at[sel_idx[0], priority_col] = "1"
+        return out
+
+    lines = []
+    for pos, idx in enumerate(sel_idx, 1):
+        row = out.loc[idx]
+        headline = str(row.get(headline_col, ""))[:80]
+        summary = str(row.get(summary_col, "") or "")[:150]
+        lines.append(f"{pos}. 제목: {headline} | 요약: {summary}")
+
+    user_prompt = (
+        f"아래 {len(sel_idx)}건의 후보 중 가장 중요한 기사를 우선순위 순으로 "
+        f"최대 {min(top_n, len(sel_idx))}건 고르세요:\n\n" + "\n".join(lines)
+    )
+
+    try:
+        response = _get_client().chat.completions.create(
+            model=SELECTION_GPT_MODEL,
+            messages=[
+                {"role": "system", "content": RANKING_SYSTEM_PROMPT.format(top_n=top_n)},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0,
+            response_format={"type": "json_object"},
+            timeout=45,
+        )
+        data = json.loads(response.choices[0].message.content.strip())
+        ranking = data.get("ranking", [])
+        rank = 0
+        seen = set()
+        for num in ranking:
+            if not isinstance(num, int) or not (1 <= num <= len(sel_idx)) or num in seen:
+                continue
+            seen.add(num)
+            rank += 1
+            if rank > top_n:
+                break
+            out.at[sel_idx[num - 1], priority_col] = str(rank)
+        log_info(f"🏅 우선순위 랭킹 완료: 선택 {len(sel_idx)}건 중 Top {rank}건 순위 부여")
+    except Exception as e:
+        log_error(f"⚠️ 우선순위 랭킹 실패 (우선순위 없이 계속 진행): {e}")
     return out
 
 

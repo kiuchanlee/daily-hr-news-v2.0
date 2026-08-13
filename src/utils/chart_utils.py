@@ -20,7 +20,7 @@ CHART_TICKERS = {
     "KOSPI": "^KS11",
     "S&P500": "^GSPC",
 }
-HISTORY_PERIOD = "2mo"  # 최근 약 2개월치 (차트에 표시할 만큼 충분)
+HISTORY_PERIOD = "1mo"  # 최근 약 1개월치 (2026-08-13, 2mo에서 축소 — 사용자 요청)
 MAX_RETRIES = 2
 
 
@@ -161,31 +161,42 @@ def _render_line_chart(dates, values, title: str) -> bytes:
             tick_idx = tick_idx[:-1]
         tick_idx = tick_idx + [x_idx[-1]]
     ax.set_xticks(tick_idx)
-    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=12)
+    ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=13)  # +10% (12→13)
 
-    ax.tick_params(axis="y", labelsize=14)
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
+    ax.tick_params(axis="y", labelsize=15)  # +10% (14→15)
     value_fmt = _format_man if title == "삼성화재 주가" else (lambda v: f"{v:,.0f}")
     if title == "삼성화재 주가":
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_man(v)))  # 만원 단위 (70만, 67.5만)
+        # 눈금을 5만원 배수로 고정 — MaxNLocator가 2.5만 같은 어중간한 간격을 고르면
+        # "67.5만"처럼 소수점 라벨이 생기는 문제 방지 (5만/10만 단위만 표기)
+        from matplotlib.ticker import MultipleLocator
+        ax.yaxis.set_major_locator(MultipleLocator(50000))
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_man(v)))  # 만원 단위 (70만)
     else:
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
 
     # 최고점/최저점 값 라벨. 위아래로 그릴 공간을 미리 넉넉히 확보해서(y축 여백) 그래프
     # 밖으로 잘리거나 선/마커와 겹치지 않게 한다.
     ymin, ymax = min(values), max(values)
     yr = (ymax - ymin) or (abs(ymax) * 0.05 or 1)
-    ax.set_ylim(ymin - yr * 0.12, ymax + yr * 0.18)
+    y_lo, y_hi = ymin - yr * 0.12, ymax + yr * 0.18
+    if title == "삼성화재 주가":
+        # y축 범위를 5만원 배수 경계로 스냅 — MultipleLocator(50000) 눈금이 범위 안에
+        # 1개만 걸려 축이 허전해지는 것 방지 + 최저점 라벨이 축 아래로 잘리는 것 방지
+        import math
+        y_lo = math.floor(y_lo / 50000) * 50000
+        y_hi = math.ceil(y_hi / 50000) * 50000
+    ax.set_ylim(y_lo, y_hi)
 
     max_i = values.index(ymax)
     min_i = values.index(ymin)
     ax.annotate(value_fmt(values[max_i]), (x_idx[max_i], values[max_i]),
                 textcoords="offset points", xytext=(0, 9), ha="center",
-                fontsize=11, fontweight="bold", color="#C0392B")
+                fontsize=13, fontweight="bold", color="#C0392B")  # +20% (11→13)
     if min_i != max_i:
         ax.annotate(value_fmt(values[min_i]), (x_idx[min_i], values[min_i]),
-                    textcoords="offset points", xytext=(0, -13), ha="center",
-                    fontsize=11, fontweight="bold", color="#2F5597")
+                    textcoords="offset points", xytext=(0, -14), ha="center",
+                    fontsize=13, fontweight="bold", color="#2F5597")  # +20% (11→13)
 
     # 보조 그리드라인 (x/y축 눈금 기준, 데이터 선보다 뒤로 깔림)
     ax.grid(True, axis="both", color="#D9D9D9", linewidth=0.6, alpha=0.7)

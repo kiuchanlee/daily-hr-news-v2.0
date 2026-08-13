@@ -8,15 +8,19 @@
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta  # timedelta: 퓨샷 보관기한 및 7일 이동평균 계산에 사용
 
 from utils.logger import log_info, log_error
 from utils.google_sheet_utils import replace_today_and_append
 from utils.pipeline_config import SHEET_ID, SHEET_HISTORY
 
-HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유"]
+HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
 SHEET_QUALITY_LOG = "선별품질로그"
-QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)"]
+# 참고(2026-08-13): SHEET_RAW("API수집결과")에는 애초에 GPT추천 통과분만 업로드되는 구조라
+# (hra_news_step2.py의 selected_mask 필터), "전체후보"≡"GPT추천수"이고 "사용자추가"는 항상 0,
+# "유지"≡"최종승인수"가 된다. 과거에 쌓인 행과의 호환을 위해 기존 컬럼은 유지하되,
+# 실제 판단 지표는 새로 추가한 "정확도(승인/추천)" — 최종승인수÷GPT추천수(정밀도) — 를 쓴다.
+QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도"]
 
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 RETENTION_DAYS = 60
@@ -129,7 +133,9 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
                              source_col="매체명", url_col="URL", reason_col="선정이유"):
     """최종 승인분(V)만 Google Sheet의 '발송이력' 탭에 날짜와 함께 기록한다.
     같은 날 여러 번 발송해도(테스트 재발송 등) 오늘 것은 최종 1벌만 남고, 이전 날짜의
-    누적 기록은 그대로 유지된다 (replace_today_and_append)."""
+    누적 기록은 그대로 유지된다 (replace_today_and_append).
+    GPT추천여부/확신도: API수집결과는 매일 지워지는 스테이징이라, GPT 판단의 영구 기록은
+    여기(발송이력)와 제외후보 탭이 유일 — 나중에 확신도별 정확도 분석의 원천 데이터."""
     today_str = datetime.now().strftime("%Y-%m-%d")
     selected = df[df[selected_col].astype(str).str.strip() == "V"]
     if selected.empty:
@@ -144,6 +150,8 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
             str(row.get(source_col, "")),
             str(row.get(url_col, "")),
             str(row.get(reason_col, "") or ""),
+            str(row.get("GPT추천", "") or ""),
+            str(row.get("확신도", "") or ""),
         ])
 
     try:
@@ -153,16 +161,57 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
         log_error(f"⚠️ 발송이력 아카이브 실패: {e}")
 
 
+def _recent_precision_average(today, today_precision, days=7):
+    """선별품질로그 탭의 과거 행에서 최근 N일 정확도(최종승인수÷GPT추천수) 이동평균을 계산.
+    과거 행에 '정확도' 컬럼이 없어도(구버전 행) GPT추천수/최종승인수 원본 컬럼에서 재계산하므로
+    과거 데이터와 호환됨. 오늘 값(today_precision)도 평균에 포함.
+    ⚠️ 이 값은 로그/관찰용이다 — 자동 승인 등 어떤 동작도 이 값으로 트리거하지 않는다
+    (자동화 게이트 판단은 데이터가 충분히 쌓인 뒤 별도 단계에서)."""
+    from utils.google_sheet_utils import get_all_values
+
+    cutoff = today - timedelta(days=days - 1)
+    precisions = [today_precision] if today_precision is not None else []
+    try:
+        values = get_all_values(SHEET_ID, SHEET_QUALITY_LOG)
+        for row in values[1:]:  # 0행은 헤더
+            if len(row) < 4:
+                continue
+            try:
+                d = datetime.strptime(str(row[0]).strip()[:10], "%Y-%m-%d")
+            except Exception:
+                continue
+            if d < cutoff or d.date() == today.date():  # 오늘 행은 위에서 이미 포함(중복 방지)
+                continue
+            try:
+                gpt_count = int(str(row[2]).strip())
+                final_count = int(str(row[3]).strip())
+            except Exception:
+                continue
+            if gpt_count > 0:
+                precisions.append(final_count / gpt_count)
+    except Exception as e:
+        log_info(f"ℹ️ 과거 선별품질로그 조회 실패 → 오늘 값만으로 계산: {e}")
+
+    if not precisions:
+        return None
+    return sum(precisions) / len(precisions)
+
+
 def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     """GPT가 처음 추천한 것(gpt_col)과 사람이 최종 승인한 것(selected_col)을 비교해
     '선별품질로그' 탭에 하루 한 줄씩 남긴다. GPT 추천 정확도가 시간이 지나면서 실제로
     개선되고 있는지 눈으로 검증할 수 있는 지표. GPT추천 컬럼이 없는(이전 버전 Sheet) 경우엔
-    비교 불가하므로 조용히 건너뜀."""
+    비교 불가하므로 조용히 건너뜀.
+
+    핵심 지표는 정확도(승인/추천) = 최종승인수 ÷ GPT추천수 (정밀도).
+    유지/사용자추가 컬럼은 현 아키텍처(SHEET_RAW=GPT추천분만)에서 항상 중복/0이지만
+    과거 행과의 호환을 위해 컬럼 자체는 유지한다 (QUALITY_LOG_HEADER 주석 참고)."""
     if gpt_col not in df.columns:
         log_info(f"ℹ️ '{gpt_col}' 컬럼이 없어 선별품질로그를 건너뜁니다 (신규 Sheet부터 기록됨).")
         return
 
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    today = datetime.now()
+    today_str = today.strftime("%Y-%m-%d")
     gpt_v = df[gpt_col].astype(str).str.strip() == "V"
     final_v = df[selected_col].astype(str).str.strip() == "V"
 
@@ -173,12 +222,18 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     added = int((~gpt_v & final_v).sum())             # 사람이 추가 (GPT가 놓친 것)
     removed = int((gpt_v & ~final_v).sum())           # 사람이 제외 (GPT가 과다 추천한 것)
 
-    row = [today_str, str(total), str(gpt_count), str(final_count), str(kept), str(added), str(removed)]
+    precision = (final_count / gpt_count) if gpt_count > 0 else None
+    avg7 = _recent_precision_average(today, precision, days=7)
+    precision_str = f"{precision:.1%}" if precision is not None else ""
+    avg7_str = f"{avg7:.1%}" if avg7 is not None else ""
+
+    row = [today_str, str(total), str(gpt_count), str(final_count), str(kept), str(added), str(removed),
+           precision_str, avg7_str]
     try:
         replace_today_and_append(SHEET_ID, SHEET_QUALITY_LOG, QUALITY_LOG_HEADER, today_str, [row])
         log_info(
             f"📊 선별품질로그 기록: 전체 {total} / GPT추천 {gpt_count} / 최종승인 {final_count} "
-            f"/ 유지 {kept} / 사용자추가 {added} / 사용자제외 {removed}"
+            f"/ 사용자제외 {removed} / 정확도 {precision_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'}"
         )
     except Exception as e:
         log_error(f"⚠️ 선별품질로그 기록 실패: {e}")
