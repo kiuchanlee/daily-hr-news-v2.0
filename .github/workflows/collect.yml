@@ -5,6 +5,12 @@ name: HR News - 수집 파이프라인 (Job1)
 # 필요하면 저장소 Actions 탭에서 수동으로도 "Run workflow" 클릭 가능.
 on:
   workflow_dispatch:
+    inputs:
+      test_mode:
+        description: "테스트 모드 — 키워드 10개만 수집하고 API수집결과_TEST 탭에 기록 (운영 데이터 무손상, 알림 제목 [TEST])"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   collect:
@@ -44,6 +50,14 @@ jobs:
           echo "SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}" >> "$GITHUB_ENV"
           echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
           echo "APPROVAL_PAGE_URL=${{ secrets.APPROVAL_PAGE_URL }}" >> "$GITHUB_ENV"
+
+      - name: 테스트 모드 환경변수 설정 (test_mode 체크 시에만)
+        if: ${{ inputs.test_mode }}
+        run: |
+          echo "TEST_MODE=true" >> "$GITHUB_ENV"
+          echo "KEYWORD_LIMIT=10" >> "$GITHUB_ENV"
+          echo "SHEET_RAW=API수집결과_TEST" >> "$GITHUB_ENV"
+          echo "🧪 테스트 모드: 키워드 10개, API수집결과_TEST 탭 사용"
 
       - name: 1/3 네이버 뉴스 수집
         run: python src/hra_news_step0.py

@@ -16,6 +16,13 @@ SHEET_HISTORY = os.getenv("SHEET_HISTORY", "발송이력")        # 매일 승�
 
 RAW_HEADER_ROW = 3  # 기존 시트 레이아웃과 동일 (헤더가 3행에 있음)
 
+# 테스트 모드 (collect/send.yml의 test_mode 체크박스가 TEST_MODE=true를 주입):
+# - step0: KEYWORD_LIMIT과 함께 키워드 10개만 수집
+# - 전 단계: SHEET_RAW가 "API수집결과_TEST" 탭으로 오버라이드되어 운영 스테이징 무손상
+# - step3: 중복발송 가드 무시, 발송이력/퓨샷/선별품질로그 갱신 스킵(운영 데이터 오염 방지),
+#          메일 제목 [TEST], 수신자는 EMAIL_RECIPIENTS 첫 번째 주소만
+TEST_MODE = os.getenv("TEST_MODE", "").lower() == "true"
+
 EMAIL_RECIPIENTS = os.getenv("EMAIL_RECIPIENTS", "")  # 쉼표로 구분된 문자열
 EMAIL_WIDTH = 640
 

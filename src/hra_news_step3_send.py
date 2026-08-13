@@ -19,7 +19,7 @@ from datetime import datetime
 from utils.logger import log_info, log_error
 from utils.pipeline_config import (
     SHEET_ID, SHEET_RAW, SHEET_MARKET, SHEET_HISTORY,
-    EMAIL_RECIPIENTS, ENABLE_CHARTS, categorize_article,
+    EMAIL_RECIPIENTS, ENABLE_CHARTS, TEST_MODE, categorize_article,
 )
 from utils.google_sheet_utils import (
     read_sheet_as_dataframe, write_sheet_from_dataframe,
@@ -56,8 +56,12 @@ def main():
         log_error("❌ SHEET_ID 환경변수가 없습니다.")
         sys.exit(1)
 
+    if TEST_MODE:
+        log_info("🧪 테스트 모드: 중복발송 가드 무시 / 발송이력·퓨샷·선별품질로그 갱신 스킵 / "
+                 "제목 [TEST] / 수신자는 첫 번째 주소만")
+
     today_str = datetime.now().strftime("%Y-%m-%d")
-    if not args.force and sheet_has_date_entry(SHEET_ID, SHEET_HISTORY, today_str):
+    if not TEST_MODE and not args.force and sheet_has_date_entry(SHEET_ID, SHEET_HISTORY, today_str):
         log_error(f"⚠️ 오늘({today_str}) 이미 발송 기록이 있습니다. 중복발송 방지로 중단합니다. "
                    f"강제로 다시 보내려면 --force 옵션을 쓰세요.")
         sys.exit(0)
@@ -120,18 +124,22 @@ def main():
 
     # ── 6. 이메일 조립 + 발송 ──
     formatted_date, subject = get_formatted_date_for_tomorrow()
+    recipients = EMAIL_RECIPIENTS
+    if TEST_MODE:
+        subject = f"[TEST] {subject}"
+        recipients = EMAIL_RECIPIENTS.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
     html_body = build_email_body(formatted_date, news_items, market_groups, daily_summary_paragraph)
 
     smtp_cfg = build_smtp_config_from_env()
-    send_html_email(smtp_cfg, EMAIL_RECIPIENTS, subject, html_body, inline_images, dry_run=args.dry_run)
+    send_html_email(smtp_cfg, recipients, subject, html_body, inline_images, dry_run=args.dry_run)
 
-    # ── 7. 아카이브 + 퓨샷 예시 자동 갱신 + 선별품질로그 (dry-run이면 건너뜀) ──
-    if not args.dry_run:
+    # ── 7. 아카이브 + 퓨샷 예시 자동 갱신 + 선별품질로그 (dry-run/테스트 모드면 건너뜀) ──
+    if not args.dry_run and not TEST_MODE:
         archive_daily_selection(df)
         update_fewshot_examples(df)
         log_selection_quality(df)
     else:
-        log_info("[dry-run] 발송이력/퓨샷/선별품질로그 갱신도 건너뜁니다.")
+        log_info("[dry-run/테스트] 발송이력/퓨샷/선별품질로그 갱신을 건너뜁니다.")
 
     log_info("✅ Step 3 완료")
     log_info("=" * 50)

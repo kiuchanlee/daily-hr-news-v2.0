@@ -111,6 +111,21 @@ python src/hra_news_step3_send.py --force     # 오늘 이미 발송했어도 �
 `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`, `OPENAI_API_KEY`, `SHEET_ID`,
 `EMAIL_RECIPIENTS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SENDER`
 
+## 테스트 모드 (전체 파이프라인을 몇 분 안에)
+
+키워드 200개+ 전체 수집 없이 파이프라인 전 과정을 빠르게 돌려보는 모드.
+GitHub Actions에서 **Run workflow 클릭 시 `test_mode` 체크박스만 켜면** 나머지는 전부 자동:
+
+1. **수집 테스트**: Actions → "수집 파이프라인 (Job1)" → Run workflow → `test_mode` 체크
+   - 키워드 앞 **10개만** 수집 → GPT 선별/랭킹 → **`API수집결과_TEST` 탭**에 업로드
+   - 운영 스테이징(`API수집결과`)은 안 건드림. 준비완료 알림은 `[TEST]` 제목으로 첫 번째 수신자에게만
+2. **발송 테스트**: Actions → "발송 파이프라인 (Job2)" → Run workflow → `test_mode` 체크
+   - `API수집결과_TEST` 탭에서 읽어 요약→정렬→이메일 조립 → **첫 번째 수신자에게만 `[TEST]` 메일**
+   - 발송이력/퓨샷/선별품질로그는 **일절 갱신 안 함** (운영 데이터 오염 방지), 중복발송 가드도 무시라 몇 번이든 재실행 가능
+
+로컬에서도 동일: `TEST_MODE=true KEYWORD_LIMIT=10 SHEET_RAW=API수집결과_TEST` 환경변수로 실행.
+참고: 테스트 모드는 웹앱(모바일 승인 페이지) 단계를 건너뜀 — 웹앱은 운영 탭(`API수집결과`)만 읽음.
+
 ## 비용/품질 참고
 - 기사 선별(`gpt_utils._select_batch`)이 하루 전체 후보(200~400건 안팎)를 60건 배치로 나눠
   **gpt-4o**로 처리 — 파이프라인에서 가장 비용이 큰 지점 (요약은 V로 선택된 5~10건만 처리).

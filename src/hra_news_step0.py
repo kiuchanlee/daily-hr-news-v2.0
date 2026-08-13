@@ -194,7 +194,15 @@ def main():
 
     # 시작 날짜 기준 (타임존 naive)
     start_date = (datetime.now() - timedelta(days=1)).date()
-    
+
+    # 테스트 모드: KEYWORD_LIMIT env가 있으면 키워드 목록 앞 N개만 사용
+    # (collect.yml의 test_mode 체크박스가 KEYWORD_LIMIT=10을 주입 — 전체 파이프라인을
+    #  몇 분 안에 돌려보기 위한 용도. 운영 실행에는 이 env가 없어 전체 키워드 사용)
+    keyword_limit = os.getenv("KEYWORD_LIMIT", "")
+    if keyword_limit.isdigit() and int(keyword_limit) > 0:
+        queries = queries[:int(keyword_limit)]
+        log_info(f"🧪 테스트 모드: 키워드 {len(queries)}개만 사용 (KEYWORD_LIMIT={keyword_limit})")
+
     log_info(f"🚀 총 {len(queries)}개 키워드 수집 시작")
 
     # 기존 파일이 있다면 삭제 (새로운 세션 시작)

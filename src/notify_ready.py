@@ -105,8 +105,12 @@ def main():
 
     html = build_notification_html(candidates, approval_url)
     subject = f"[HR뉴스봇] 오늘의 후보 {candidate_count}건 준비완료 — 확인해주세요"
+    recipients = EMAIL_RECIPIENTS
+    if os.getenv("TEST_MODE", "").lower() == "true":
+        subject = f"[TEST] {subject}"
+        recipients = EMAIL_RECIPIENTS.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
     try:
-        send_html_email(smtp_cfg, EMAIL_RECIPIENTS, subject, html)
+        send_html_email(smtp_cfg, recipients, subject, html)
         log_info("✅ 준비완료 알림 메일 발송")
     except Exception as e:
         # 알림 실패는 전체 파이프라인을 실패시키지 않는다 (본 작업은 이미 끝났으므로).

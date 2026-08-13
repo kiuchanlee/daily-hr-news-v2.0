@@ -16,6 +16,11 @@ on:
         description: "true로 주면 오늘 이미 발송했어도 강제로 재발송"
         required: false
         default: "false"
+      test_mode:
+        description: "테스트 모드 — API수집결과_TEST 탭에서 읽고, 첫 번째 수신자에게만 [TEST] 메일 발송 (발송이력/퓨샷/선별품질로그 안 건드림)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write  # data/fewshot_examples.json 자동 커밋에 필요
@@ -59,6 +64,13 @@ jobs:
           echo "SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}" >> "$GITHUB_ENV"
           echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
 
+      - name: 테스트 모드 환경변수 설정 (test_mode 체크 시에만)
+        if: ${{ inputs.test_mode }}
+        run: |
+          echo "TEST_MODE=true" >> "$GITHUB_ENV"
+          echo "SHEET_RAW=API수집결과_TEST" >> "$GITHUB_ENV"
+          echo "🧪 테스트 모드: API수집결과_TEST 탭 읽기, 첫 번째 수신자에게만 [TEST] 발송"
+
       - name: Run 발송 파이프라인 (step3)
         run: |
           ARGS=""
@@ -66,8 +78,8 @@ jobs:
           if [ "${{ github.event.inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           python src/hra_news_step3_send.py $ARGS
 
-      - name: Commit updated fewshot_examples.json (dry-run이 아닐 때만)
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+      - name: Commit updated fewshot_examples.json (dry-run/테스트 모드가 아닐 때만)
+        if: ${{ github.event.inputs.dry_run != 'true' && !inputs.test_mode }}
         # 이 스텝(부가적인 git push 기록)이 경합으로 실패해도 실제 이메일 발송(위 스텝)은 이미
         # 끝난 뒤라 전체 run의 conclusion이 "failure"로 잘못 찍히면 안 됨 — 모바일 승인 페이지가
         # 그 conclusion을 보고 "발송 실패" 팝업을 잘못 띄우는 원인이었음.
