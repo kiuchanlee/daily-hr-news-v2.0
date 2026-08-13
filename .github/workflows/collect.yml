@@ -61,7 +61,11 @@ jobs:
           echo "TEST_MODE=true" >> "$GITHUB_ENV"
           echo "KEYWORD_LIMIT=10" >> "$GITHUB_ENV"
           echo "SHEET_RAW=API수집결과_TEST" >> "$GITHUB_ENV"
-          echo "🧪 테스트 모드: 키워드 10개, API수집결과_TEST 탭 사용"
+          # 제외후보도 테스트 탭으로 분리 — 안 하면 테스트 실행이 운영 '제외후보'를
+          # 덮어써서 "테스트 모드는 운영 데이터를 안 건드린다"는 보장이 깨진다.
+          # (_TEST 탭은 코드가 자동 생성하므로 미리 만들 필요 없음)
+          echo "SHEET_EXCLUDED=제외후보_TEST" >> "$GITHUB_ENV"
+          echo "🧪 테스트 모드: 키워드 10개, API수집결과_TEST / 제외후보_TEST 탭 사용"
 
       - name: 1/3 네이버 뉴스 수집
         run: python src/hra_news_step0.py
