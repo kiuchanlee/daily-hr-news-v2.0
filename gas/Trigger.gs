@@ -304,13 +304,36 @@ function renderReasonBox_(reason) {
   return `<div class="reasonBox"><div class="reasonLabel">💡 선정 이유</div>${escapeHtml_(reason)}</div>`;
 }
 
+// 제외사유 카드 — 선별 프롬프트의 제외 규칙과 1:1 대응하는 5개 범주.
+// 선택 시 "[카드명] 세부내용" 형태로 사용자제외사유 컬럼에 저장되어 퓨샷 bad 예시로 학습됨.
+// 문구를 바꾸면 프롬프트가 배우는 신호의 일관성이 깨지므로, 바꿀 땐 누적된 데이터와의
+// 호환을 고려할 것.
+const EXCLUDE_REASON_CARDS_ = ['HR이 핵심 아님', '중복/기발송', '기업 범위 밖', '칼럼·광고·행사성', '기타'];
+
+/** 기존 저장값 "[카드명] 세부"를 {card, detail}로 분해 (카드 없이 쓴 자유 텍스트도 지원). */
+function parseExclReason_(saved) {
+  const s = String(saved || '');
+  for (const card of EXCLUDE_REASON_CARDS_) {
+    const prefix = '[' + card + ']';
+    if (s.indexOf(prefix) === 0) {
+      return { card: card, detail: s.slice(prefix.length).trim() };
+    }
+  }
+  return { card: '', detail: s };
+}
+
 /** 모바일 승인 페이지 렌더링. */
 function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
   const todayLabel = todayLabelKor_();
 
-  const itemsHtml = rows.map(r => `
+  const itemsHtml = rows.map(r => {
+    const saved = parseExclReason_(r.userExcludeReason);
+    const chipsHtml = EXCLUDE_REASON_CARDS_.map(card =>
+      `<button type="button" class="exclChip${saved.card === card ? ' on' : ''}" data-val="${escapeHtml_(card)}">${escapeHtml_(card)}</button>`
+    ).join('');
+    return `
     <label class="card">
       <input type="checkbox" name="sel" value="${r.sheetRow}" ${r.selected ? 'checked' : ''}>
       <div class="card-body">
@@ -324,13 +347,15 @@ function doGet(e) {
         ${r.summary ? `<div class="preview">${escapeHtml_(r.summary)}</div>` : ''}
         ${renderReasonBox_(r.reason)}
         <div class="exclReasonWrap" style="display:${r.selected ? 'none' : 'block'}">
+          <div class="exclChips" data-row="${r.sheetRow}">${chipsHtml}</div>
           <textarea class="exclReasonInput" data-row="${r.sheetRow}"
-            placeholder="제외 사유 (선택 입력 — 다음 추천 개선에 반영됩니다)">${escapeHtml_(r.userExcludeReason)}</textarea>
+            placeholder="세부 사유 (선택 입력 — 다음 추천 개선에 반영됩니다)">${escapeHtml_(saved.detail)}</textarea>
         </div>
         <a href="${escapeHtml_(r.url)}" target="_blank" class="link">기사 보기 →</a>
       </div>
     </label>
-  `).join('');
+  `;
+  }).join('');
 
   const html = `
     <!DOCTYPE html>
@@ -393,6 +418,10 @@ function doGet(e) {
                      font-weight:bold; color:#0A1F44; }
         .selectBarBtns { display:flex; gap:6px; flex-shrink:0; }
         .exclReasonWrap { margin-top:8px; }
+        .exclChips { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; }
+        .exclChip { border:1px solid #C7CEDB; background:#fff; color:#4B5768; font-size:12px;
+                    padding:4px 10px; border-radius:12px; white-space:nowrap; }
+        .exclChip.on { background:#B3261E; border-color:#B3261E; color:#fff; font-weight:bold; }
         .exclReasonInput { width:100%; min-height:36px; resize:vertical; font-size:13.5px;
                             font-family:inherit; padding:7px 9px; border:1px dashed #C7CEDB;
                             border-radius:6px; color:#4B5768; background:#FBFBFD; }
@@ -471,14 +500,30 @@ function doGet(e) {
         });
         updateSelectCount();
 
-        // 현재 체크 해제된 항목 중, 사유를 입력한 것만 {sheetRow: 사유} 형태로 수집.
+        // 제외사유 카드: 같은 그룹 안에서 하나만 선택 (다시 누르면 해제)
+        document.querySelectorAll('.exclChip').forEach(function(chip) {
+          chip.addEventListener('click', function() {
+            const wasOn = chip.classList.contains('on');
+            chip.closest('.exclChips').querySelectorAll('.exclChip').forEach(function(c) { c.classList.remove('on'); });
+            if (!wasOn) chip.classList.add('on');
+          });
+        });
+
+        // 현재 체크 해제된 항목 중 사유가 있는 것만 {sheetRow: "[카드] 세부"} 형태로 수집.
+        // 카드만 선택해도, 세부만 적어도, 둘 다여도 저장됨.
         function collectExclusionReasons() {
           const reasons = {};
-          document.querySelectorAll('.exclReasonInput').forEach(function(ta) {
-            const card = ta.closest('.card');
+          document.querySelectorAll('.exclReasonWrap').forEach(function(wrap) {
+            const card = wrap.closest('.card');
             const cb = card.querySelector('input[name=sel]');
-            const text = ta.value.trim();
-            if (!cb.checked && text) reasons[ta.dataset.row] = text;
+            if (cb.checked) return;
+            const chip = wrap.querySelector('.exclChip.on');
+            const text = wrap.querySelector('.exclReasonInput').value.trim();
+            let reason = '';
+            if (chip && text) reason = '[' + chip.dataset.val + '] ' + text;
+            else if (chip) reason = '[' + chip.dataset.val + ']';
+            else if (text) reason = text;
+            if (reason) reasons[wrap.querySelector('.exclReasonInput').dataset.row] = reason;
           });
           return reasons;
         }

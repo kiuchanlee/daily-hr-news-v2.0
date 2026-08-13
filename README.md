@@ -1,5 +1,8 @@
 # daily-hr-news-v2.0
 
+[![Job1 수집](https://github.com/kiuchanlee/daily-hr-news-v2.0/actions/workflows/collect.yml/badge.svg)](https://github.com/kiuchanlee/daily-hr-news-v2.0/actions/workflows/collect.yml)
+[![Job2 발송](https://github.com/kiuchanlee/daily-hr-news-v2.0/actions/workflows/send.yml/badge.svg)](https://github.com/kiuchanlee/daily-hr-news-v2.0/actions/workflows/send.yml)
+
 HR 뉴스를 매일 자동으로 수집·선별하고, 사람의 승인을 거쳐(궁극적으로는 승인 없이) 임원 보고용
 데일리 뉴스레터를 발송하는 파이프라인. 기존 `daily-hr-news-scraping`(GitHub Actions) +
 Google Apps Script 이원 구조를 **Python 단일 코드베이스**로 통합했다. GAS는 "시간기반 트리거 +
@@ -16,12 +19,14 @@ Google Apps Script 이원 구조를 **Python 단일 코드베이스**로 통합�
 
 ## 📅 주요 업데이트 이력
 
+전체 상세 이력은 [CHANGELOG.md](CHANGELOG.md) 참고. 아래는 최근 요약:
+
 | 일자 | 내용 |
 |---|---|
-| **2026-08-13** | **자동화 로드맵 1~3단계**: GPT 확신도(상/중/하), 선별품질로그 정확도(승인÷추천)·7일평균·TOP15일치율·실험설정 컬럼, GPT Top15 우선순위 랭킹+웹앱 TOP 배지. **테스트 모드**(체크박스 하나로 10개 키워드 전 과정 테스트). 퓨샷 예시 선택을 "오늘 후보 유사도 기반"으로 교체 + good/bad 모순 자동 정리. 전체 시각 KST 고정(UTC 잠복 버그). 시트 컬럼 정리(구분 제거, 순서 고정, 네이버요약/GPT요약 개명). 저장소 이름 `daily-hr-news-v2` → `v2.0`. 차트/타일 단위 표기 |
-| **2026-08-12** | **웹앱 UX**: 선택 카운터+전체선택/제외(스크롤 고정), 승인 버튼 개수 표시, 유사기사 경고 배지, **제외사유 선택 입력**(퓨샷에 최우선 반영). 퓨샷 bad 라벨링을 "GPT추천했는데 미선택"으로 좁힘(옵션 A). 차트 최고/최저 라벨+그리드 |
-| **2026-08-11** | **2차 개선**: JOB1 결과물을 GPT 추천 상위 50건으로 축소(제외후보 탭 분리), 선별 사유 확장, 검증 프레임워크(유사기사 경고), 선별품질로그 신설, 차트 데이터 yfinance 교체, 실전 테스트로 발견된 버그 일괄 수정 |
-| **2026-08-10** | **v2 최초 구축**: Job1(수집)/Job2(발송) 분리, GAS→Python 통합, 모바일 승인 웹앱, 퓨샷 자동 누적(60일 롤링) |
+| **2026-08-13** | **자동화 로드맵 1~3단계**(확신도/정확도지표/Top15랭킹), **테스트 모드**, 퓨샷 유사도 선택+모순 정리, KST 고정, 시트 컬럼 정리, A/B 실험 장치, 웹앱 **제외사유 카드 선택** UI, 저장소 `v2.0` 개명 |
+| **2026-08-12** | **웹앱 UX**(선택 카운터/전체선택/제외사유 입력/경고 배지), 퓨샷 bad 라벨링 옵션 A, 차트 최고저 라벨+그리드 |
+| **2026-08-11** | **2차 개선**: JOB1 상위 50건 축소, 유사기사 경고, 선별품질로그 신설, 차트 yfinance 교체, 실전 버그 일괄 수정 |
+| **2026-08-10** | **v2 최초 구축**: Job1/Job2 분리, GAS→Python 통합, 모바일 승인 웹앱 |
 
 ---
 
