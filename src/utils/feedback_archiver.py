@@ -66,6 +66,65 @@ def _dedup_keep_latest(entries: list) -> list:
     return list(latest_by_headline.values())
 
 
+def _norm_headline(h: str) -> str:
+    """헤드라인 비교용 정규화 (공백/특수문자 제거 — gpt_utils.cluster_by_tfidf와 동일 규칙)."""
+    import re
+    return re.sub(r"[\s\W]+", "", str(h or ""))
+
+
+def _resolve_good_bad_conflicts(good: list, bad: list) -> tuple:
+    """같은 사건이 good과 bad 양쪽에 들어있는 모순을 정리한다.
+
+    발생 원인: "같은 사건은 대표 1건만 선택" 규칙 때문에, 내용상 좋은 기사도 중복이라는
+    이유만으로 bad에 남는다. 이런 예시가 '제외 예시 ❌'로 프롬프트에 들어가면 GPT가
+    "이 주제는 뽑지 마라"는 잘못된 교훈을 배울 수 있다.
+
+    규칙:
+    - good과 유사한(TF 코사인 ≥ 0.5) 일반 bad → bad에서 제거
+      (내용이 나빠서가 아니라 그날 중복이었을 뿐이므로. use_idf=False: 예시 수십 건 규모의
+       소량 코퍼스에서는 IDF 가중치가 같은 사건 간 유사도를 심하게 깎아 오히려 부정확했음 —
+       실측: 같은 사건 표현 차이가 idf=True에서 0.457, False에서 0.575)
+    - 단 user_provided bad는 사람의 명시적 판단이므로 유지하고, 정규화 헤드라인이 완전히
+      같은 good이 있으면 그 good 쪽을 제거 (사람의 최신 판단이 우선)
+    - 벡터화 실패(데이터 극소량 등) 시 정규화 헤드라인 완전일치만 검사하는 폴백
+    """
+    if not good or not bad:
+        return good, bad
+
+    # user_provided bad와 정규화 완전일치하는 good 제거 (사람 판단 우선)
+    user_bad_norms = {_norm_headline(e["headline"]) for e in bad if e.get("user_provided")}
+    good = [e for e in good if _norm_headline(e.get("headline")) not in user_bad_norms]
+    if not good:
+        return good, bad
+
+    normal_bad = [e for e in bad if not e.get("user_provided")]
+    user_bad = [e for e in bad if e.get("user_provided")]
+    if not normal_bad:
+        return good, bad
+
+    good_norms = [_norm_headline(e["headline"]) for e in good]
+    bad_norms = [_norm_headline(e["headline"]) for e in normal_bad]
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), use_idf=False)
+        m = vec.fit_transform(bad_norms + good_norms)
+        bad_m, good_m = m[:len(bad_norms)], m[len(bad_norms):]
+        max_sim = (bad_m @ good_m.T).max(axis=1).toarray().ravel()
+        kept, dropped = [], 0
+        for e, sim in zip(normal_bad, max_sim):
+            if sim >= 0.5:
+                dropped += 1
+            else:
+                kept.append(e)
+        if dropped:
+            log_info(f"🧹 good과 같은 사건인 bad 예시 {dropped}건 정리 (중복 제외분이 '나쁜 예시'로 오학습되는 것 방지)")
+        return good, kept + user_bad
+    except Exception:
+        good_set = set(good_norms)
+        kept = [e for e in normal_bad if _norm_headline(e["headline"]) not in good_set]
+        return good, kept + user_bad
+
+
 def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤드라인", reason_col="선정이유",
                              user_reason_col="사용자제외사유", gpt_recommended_col="GPT추천"):
     """오늘 승인/미승인 결과를 fewshot_examples.json에 반영 (60일 롤링 보관).
@@ -110,6 +169,11 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         if has_gpt_col and not gpt_recommended and not user_reason:
             continue  # GPT가 애초에 추천 안 한 무관 기사 → 정보값 낮아 bad 예시로 안 남김
 
+        # 캡 초과("건수 초과로 자동 제외")는 내용 판단이 아니라 수량 제한일 뿐 — bad 예시로
+        # 남기면 GPT가 "이 주제는 나쁘다"는 잘못된 교훈을 배우므로 퓨샷에서 제외
+        if "건수 초과로 자동 제외" in gpt_reason and not user_reason:
+            continue
+
         reason = user_reason or gpt_reason or "사용자 제외(GPT 추천분을 승인 단계에서 제외)"
         entry = {"headline": headline, "reason": reason, "date": today_str}
         if user_reason:
@@ -118,6 +182,7 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
 
     data["good"] = _prune_old(_dedup_keep_latest(data.get("good", []) + good_new), today)
     data["bad"] = _prune_old(_dedup_keep_latest(data.get("bad", []) + bad_new), today)
+    data["good"], data["bad"] = _resolve_good_bad_conflicts(data["good"], data["bad"])
 
     os.makedirs(os.path.dirname(FEWSHOT_JSON_PATH), exist_ok=True)
     with open(FEWSHOT_JSON_PATH, "w", encoding="utf-8") as f:
