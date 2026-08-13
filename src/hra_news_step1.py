@@ -8,7 +8,7 @@ import pandas as pd
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.gpt_utils import deduplicate_articles, select_top30_with_gpt, rank_top_priorities, MEDIA_PRIORITY_MAP
-from utils.selection_validator import check_novelty_vs_history
+from utils.selection_validator import check_novelty_vs_history, WARNING_PREFIX as NOVELTY_WARNING_PREFIX
 from utils.pipeline_config import MAX_SELECTED
 
 # 도메인 → 한글 언론사명 매핑
@@ -92,13 +92,21 @@ def main():
     log_info(f"🤖 GPT 퓨샷 선별 실행 중... (후보: {len(df)}건 → 목표: 30건)")
     df_final = select_top30_with_gpt(df)
 
-    # ── 6.5 novelty 검증: 최근 발송이력과 겹치는 선택분에 경고 태그 ──
-    # (강제 제외는 안 함 — 모바일 승인 페이지에서 사람이 보고 최종 판단)
+    # ── 6.5 novelty 검증: 최근 발송이력과 겹치는 선택분은 자동으로 걸러냄 ──
+    # 경고가 붙은 행은 최종선택을 자동 해제한다 (2026-08-14 변경 — 기존엔 경고 태그만).
+    # 완전 삭제는 아니어서: GPT추천/선정이유(경고 포함)는 그대로 남고 웹앱에 미선택
+    # 상태로 표시되므로, 오탐이면 사람이 다시 체크해 복구할 수 있다. 웹앱은 이런 행에
+    # '중복/기발송' 카드를 기본 선택해서 보여준다.
     try:
         selected_mask = df_final["최종선택"].astype(str).str.strip() == "V"
         if selected_mask.any():
             checked = check_novelty_vs_history(df_final[selected_mask])
             df_final.loc[checked.index, "선정이유"] = checked["선정이유"]
+            warned_mask = df_final["선정이유"].astype(str).str.startswith(NOVELTY_WARNING_PREFIX)
+            auto_dropped = int((warned_mask & selected_mask).sum())
+            if auto_dropped:
+                df_final.loc[warned_mask, "최종선택"] = ""
+                log_info(f"🧹 novelty 자동 필터: 최근 유사기사 {auto_dropped}건 선택 해제 (웹앱에서 복구 가능)")
     except Exception as e:
         log_error(f"⚠️ novelty 검증 실패 (선별 결과는 그대로 유지): {e}")
 

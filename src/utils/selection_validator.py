@@ -1,7 +1,8 @@
 # src/utils/selection_validator.py
 # GPT가 선별한 오늘의 기사가 "최근에 이미 보낸 것과 거의 같은 사건"은 아닌지 검증한다.
-# 완전 자동 삭제는 오탐 위험이 있어서, 의심되는 건에는 선정이유에 경고 태그만 붙이고
-# 최종 판단은 모바일 승인 페이지에서 사람이 하도록 남겨둔다 (강제 제거하지 않음).
+# 이 모듈은 선정이유에 경고 태그를 붙이는 것까지만 하고, 경고 붙은 행의 최종선택 자동 해제는
+# 호출부(hra_news_step1.py)가 수행한다 (2026-08-14부터 — 그 전엔 경고 태그만).
+# 완전 삭제는 아니어서 오탐이면 사람이 웹앱에서 다시 체크해 복구할 수 있다.
 
 import pandas as pd
 from utils.logger import log_info, log_error
@@ -46,8 +47,8 @@ def _recent_history_headlines(lookback_days: int = NOVELTY_LOOKBACK_DAYS):
 def check_novelty_vs_history(selected_df: pd.DataFrame, headline_col: str = "헤드라인",
                                reason_col: str = "선정이유") -> pd.DataFrame:
     """오늘 선택된 기사들을 최근 N일 발송이력과 TF-IDF 유사도로 비교.
-    많이 비슷한 게 있으면 선정이유 앞에 경고 태그를 붙인다 (선택 자체는 건드리지 않음 —
-    사람이 승인 페이지에서 보고 최종 판단하도록)."""
+    많이 비슷한 게 있으면 선정이유 앞에 경고 태그를 붙인다. (선택 해제는 호출부인
+    step1이 이 태그를 보고 수행 — 웹앱에서 사람이 복구 가능)"""
     if selected_df.empty:
         return selected_df
 

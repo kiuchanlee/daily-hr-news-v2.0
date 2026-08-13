@@ -330,8 +330,12 @@ function doGet(e) {
 
   const itemsHtml = rows.map(r => {
     const saved = parseExclReason_(r.userExcludeReason);
-    const chipsHtml = EXCLUDE_REASON_CARDS_.map(card =>
-      `<button type="button" class="exclChip${saved.card === card ? ' on' : ''}" data-val="${escapeHtml_(card)}">${escapeHtml_(card)}</button>`
+    // 유사기사 경고가 붙은 미선택 기사는 '중복/기발송' 칩을 기본 선택해둠
+    // (사용자가 이미 다른 카드를 저장해둔 경우는 그 선택을 우선)
+    const isDupWarned = String(r.reason || '').indexOf(SIMILAR_WARNING_PREFIX_) === 0;
+    const activeCard = saved.card || ((!r.selected && isDupWarned) ? '중복/기발송' : '');
+    const chipsHtml = EXCLUDE_REASON_CARDS_.map((card, i) =>
+      `<button type="button" class="exclChip${activeCard === card ? ' on' : ''}" data-val="${escapeHtml_(card)}">${i + 1}. ${escapeHtml_(card)}</button>`
     ).join('');
     return `
     <label class="card">

@@ -169,9 +169,14 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         if has_gpt_col and not gpt_recommended and not user_reason:
             continue  # GPT가 애초에 추천 안 한 무관 기사 → 정보값 낮아 bad 예시로 안 남김
 
-        # 캡 초과("건수 초과로 자동 제외")는 내용 판단이 아니라 수량 제한일 뿐 — bad 예시로
-        # 남기면 GPT가 "이 주제는 나쁘다"는 잘못된 교훈을 배우므로 퓨샷에서 제외
+        # 내용 판단이 아닌 제외 사유는 bad 예시로 남기지 않는다 — GPT가 "이 주제는
+        # 나쁘다"는 잘못된 교훈을 배우는 것 방지. (시트/발송이력에는 그대로 남아 통계 가능)
+        #  - 캡 초과("건수 초과로 자동 제외"): 수량 제한일 뿐
+        #  - 유사기사 경고(⚠️ 접두어) / [중복/기발송] 카드: 내용이 나쁜 게 아니라
+        #    최근에 이미 보낸 주제라는 뜻 — user_provided여도 퓨샷에서는 제외
         if "건수 초과로 자동 제외" in gpt_reason and not user_reason:
+            continue
+        if gpt_reason.startswith("⚠️ 최근 유사기사 발송됨") or user_reason.startswith("[중복/기발송]"):
             continue
 
         reason = user_reason or gpt_reason or "사용자 제외(GPT 추천분을 승인 단계에서 제외)"
