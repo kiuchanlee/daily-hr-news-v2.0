@@ -14,11 +14,9 @@ from tqdm import tqdm
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
-from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst,
-                                    EXCLUDED_HEADER, EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT)
-
-KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수"]
-
+from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst, clean_cell,
+                                    EXCLUDED_HEADER, EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT,
+                                    KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER)
 
 def get_naver_news_body(url: str) -> str:
     """네이버 뉴스 URL에서 본문 텍스트 추출. 실패 시 오류 메시지 반환."""
@@ -105,8 +103,8 @@ def main():
                 # "애초에 추천 안 된 것"을 구분해 recall 분석할 수 있게 영구 기록
                 excl_rows = [
                     [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
-                     str(r.get("URL", "")), str(r.get("선정이유", "") or ""),
-                     str(r.get("GPT추천", "") or ""), str(r.get("확신도", "") or ""),
+                     str(r.get("URL", "")), clean_cell(r.get("선정이유", "")),
+                     clean_cell(r.get("GPT추천", "")), clean_cell(r.get("확신도", "")),
                      EXCLUDED_KIND_GPT]
                     for _, r in excluded_df.iterrows()
                 ]
@@ -128,10 +126,13 @@ def main():
                 for kw, g in grouped:
                     if not kw:
                         continue
-                    gpt_count = int((g.get("GPT추천", "").astype(str).str.strip() == "V").sum())
-                    perf_rows.append([today_str, kw, str(len(g)), str(gpt_count)])
+                    gpt_count = int((g["GPT추천"].fillna("").astype(str).str.strip() == "V").sum()) \
+                        if "GPT추천" in g.columns else 0
+                    # 최종승인수는 이 시점에 알 수 없음 — Job2가 승인 확정 후 채운다
+                    # (feedback_archiver.update_keyword_approvals)
+                    perf_rows.append([today_str, kw, str(len(g)), str(gpt_count), ""])
                 if perf_rows:
-                    replace_today_and_append(sheet_id, "키워드성과", KEYWORD_PERF_HEADER,
+                    replace_today_and_append(sheet_id, KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER,
                                               today_str, perf_rows, retention_days=60)
                     log_info(f"📈 키워드성과 {len(perf_rows)}개 키워드 기록 (60일 보관)")
             except Exception as e:

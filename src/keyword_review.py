@@ -30,6 +30,7 @@ SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 뉴스 수집 �
 - add: 승인된 기사들이 다루는 주제인데 현재 키워드로는 잘 안 잡힐 것 같은 신규 검색 키워드
   (네이버 뉴스 검색어로 바로 쓸 수 있는 2~10자 한국어, 최대 10개)
 - remove: 성과가 계속 0이거나 주제가 겹쳐 불필요해 보이는 키워드 (최대 10개)
+  ※ "GPT추천은 되는데 최종승인이 계속 0건"인 키워드는 사람 기준과 안 맞는다는 뜻이니 우선 검토
 
 각 제안에 한 줄 근거를 붙이세요.
 반드시 JSON으로만 출력: {"add": [{"keyword": "...", "reason": "..."}], "remove": [{"keyword": "...", "reason": "..."}]}
@@ -54,7 +55,7 @@ def _recent_approved_headlines(days: int) -> list:
 
 
 def _keyword_stats(days: int) -> dict:
-    """{키워드: (등장일수, 후보수합, GPT추천수합)} — '키워드성과' 탭 기준."""
+    """{키워드: (등장일수, 후보수합, GPT추천수합, 최종승인수합)} — '키워드성과' 탭 기준."""
     from datetime import datetime, timedelta
     try:
         values = get_all_values(SHEET_ID, "키워드성과")
@@ -69,13 +70,15 @@ def _keyword_stats(days: int) -> dict:
             d = datetime.strptime(str(row[0]).strip()[:10], "%Y-%m-%d")
             cand = int(str(row[2]).strip() or "0")
             gpt = int(str(row[3]).strip() or "0")
+            # 최종승인수는 Job2가 나중에 채우므로 아직 빈 칸일 수 있다
+            appr = int(str(row[4]).strip() or "0") if len(row) > 4 else 0
         except Exception:
             continue
         if d < cutoff:
             continue
         kw = str(row[1]).strip()
-        n, c, g = stats.get(kw, (0, 0, 0))
-        stats[kw] = (n + 1, c + cand, g + gpt)
+        n, c, g, a = stats.get(kw, (0, 0, 0, 0))
+        stats[kw] = (n + 1, c + cand, g + gpt, a + appr)
     return stats
 
 
@@ -103,8 +106,8 @@ def main():
 
     kw_lines = []
     for kw in keywords or sorted(stats.keys()):
-        n, c, g = stats.get(kw, (0, 0, 0))
-        kw_lines.append(f"- {kw} (등장 {n}일, 후보 {c}건, GPT추천 {g}건)")
+        n, c, g, a = stats.get(kw, (0, 0, 0, 0))
+        kw_lines.append(f"- {kw} (등장 {n}일, 후보 {c}건, GPT추천 {g}건, 최종승인 {a}건)")
 
     user_prompt = (
         f"[최근 {REVIEW_LOOKBACK_DAYS}일간 승인·발송된 기사 제목 {len(approved)}건]\n"

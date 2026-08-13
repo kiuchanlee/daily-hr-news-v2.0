@@ -35,6 +35,31 @@ EXCLUDED_KIND_COL = 7           # '구분' 컬럼 인덱스 (replace_only_where�
 EXCLUDED_KIND_GPT = "GPT미추천"   # Job1: GPT가 애초에 추천 안 했거나 캡 초과로 빠진 것
 EXCLUDED_KIND_USER = "사용자제외"  # Job2: GPT는 추천했지만 사람이 승인 단계에서 뺀 것
 
+# '키워드성과' 탭 스키마 — Job1(step2)이 후보수/GPT추천수를, Job2(step3_send)가 최종승인수를 채운다.
+KEYWORD_PERF_SHEET = "키워드성과"
+KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수", "최종승인수"]
+
+
+def clean_cell(v) -> str:
+    """시트에서 읽은 셀 값을 안전하게 문자열로 변환 (앞뒤 공백 제거).
+
+    ⚠️ `str(v or "")`를 쓰면 안 되는 이유: 빈 셀은 NaN으로 읽히는데 **NaN은 truthy라서
+    `or ""`를 그냥 통과**하고 `str(NaN)`이 문자열 `"nan"`이 된다. 실제로 이 때문에
+    제외사유를 입력하지 않은 기사가 user_provided=True에 사유 "nan"으로 퓨샷에 쌓이고,
+    발송이력·제외후보 같은 영구 기록에도 "nan"이 저장되고 있었다 (2026-08-14 발견).
+    """
+    if v is None:
+        return ""
+    try:
+        import pandas as _pd
+        if _pd.isna(v):
+            return ""
+    except (TypeError, ValueError):
+        pass  # 배열 등 isna가 스칼라 판정을 못 하는 경우는 아래에서 문자열로 처리
+    except ImportError:
+        pass
+    return str(v).strip()
+
 # 테스트 모드 (collect/send.yml의 test_mode 체크박스가 TEST_MODE=true를 주입):
 # - step0: KEYWORD_LIMIT과 함께 키워드 10개만 수집
 # - 전 단계: SHEET_RAW가 "API수집결과_TEST" 탭으로 오버라이드되어 운영 스테이징 무손상

@@ -6,7 +6,7 @@
 
 import pandas as pd
 from utils.logger import log_info, log_error
-from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
+from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst, clean_cell
 from utils.gpt_utils import cluster_by_tfidf
 
 NOVELTY_LOOKBACK_DAYS = 3
@@ -71,7 +71,7 @@ def check_novelty_vs_history(selected_df: pd.DataFrame, headline_col: str = "헤
         if today_positions and history_positions:
             for pos in today_positions:
                 idx = out.index[pos]
-                existing = str(out.at[idx, reason_col] or "")
+                existing = clean_cell(out.at[idx, reason_col])
                 if not existing.startswith(WARNING_PREFIX):
                     out.at[idx, reason_col] = WARNING_PREFIX + existing
                     flagged += 1

@@ -29,7 +29,8 @@ from utils.summarize_utils import summarize_selected_articles, get_daily_summary
 from utils.gpt_utils import explain_final_decisions
 from utils.email_utils import build_email_body, get_market_groups, send_html_email, get_formatted_date_for_tomorrow
 from utils.feedback_archiver import (archive_daily_selection, update_fewshot_examples,
-                                      log_selection_quality, archive_user_exclusions)
+                                      log_selection_quality, archive_user_exclusions,
+                                      update_keyword_approvals)
 
 
 def build_smtp_config_from_env() -> dict:
@@ -138,6 +139,7 @@ def main():
     if not args.dry_run and not TEST_MODE:
         archive_daily_selection(df)
         archive_user_exclusions(df)   # GPT 추천분 중 사람이 뺀 것 = 가장 값진 피드백, 기사 단위 보존
+        update_keyword_approvals(df)  # Job1이 남긴 오늘자 키워드성과에 최종승인수 채우기
         update_fewshot_examples(df)
         log_selection_quality(df)
     else:

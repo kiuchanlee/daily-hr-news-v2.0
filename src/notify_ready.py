@@ -9,7 +9,7 @@ import sys
 from datetime import datetime
 
 from utils.logger import log_info, log_error
-from utils.pipeline_config import EMAIL_RECIPIENTS, SHEET_ID, SHEET_RAW, now_kst
+from utils.pipeline_config import EMAIL_RECIPIENTS, SHEET_ID, SHEET_RAW, now_kst, clean_cell
 from utils.email_utils import send_html_email
 from utils.google_sheet_utils import read_sheet_as_dataframe
 from hra_news_step3_send import build_smtp_config_from_env
@@ -26,8 +26,8 @@ def get_candidates() -> list:
             if not headline:
                 continue
             media = str(row.get("매체명", ""))
-            date = str(row.get("일자", "") or "")[:10]
-            preview = str(row.get("네이버요약", "") or "").strip()
+            date = clean_cell(row.get("일자", ""))[:10]
+            preview = clean_cell(row.get("네이버요약", ""))
             is_selected = str(row.get("최종선택", "")).strip() == "V"
             rows.append((headline, media, date, preview, is_selected))
         return rows

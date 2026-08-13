@@ -11,7 +11,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 import pandas as pd
 from utils.logger import log_info, log_error
 from utils.openai_client import get_client as _get_client
-from utils.pipeline_config import SELECTION_GPT_MODEL
+from utils.pipeline_config import SELECTION_GPT_MODEL, clean_cell
 
 
 # ─────────────────────────────────────────────
@@ -876,7 +876,7 @@ def explain_final_decisions(df: pd.DataFrame, selected_col: str = "최종선택"
         for pos, idx in enumerate(batch_idx, 1):
             row = out.loc[idx]
             headline = str(row.get(headline_col, ""))[:80]
-            summary = str(row.get(summary_col, "") or "")[:150]
+            summary = clean_cell(row.get(summary_col, ""))[:150]
             status = "선택됨" if str(row.get(selected_col, "")).strip() == "V" else "제외됨"
             lines.append(f"{pos}. [{status}] 제목: {headline} | 요약: {summary}")
 
@@ -953,7 +953,7 @@ def rank_top_priorities(df: pd.DataFrame, selected_col: str = "최종선택",
     for pos, idx in enumerate(sel_idx, 1):
         row = out.loc[idx]
         headline = str(row.get(headline_col, ""))[:80]
-        summary = str(row.get(summary_col, "") or "")[:150]
+        summary = clean_cell(row.get(summary_col, ""))[:150]
         lines.append(f"{pos}. 제목: {headline} | 요약: {summary}")
 
     user_prompt = (

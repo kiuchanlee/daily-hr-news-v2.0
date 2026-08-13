@@ -12,7 +12,7 @@ from datetime import datetime, timedelta  # timedelta: 퓨샷 보관기한 및 7
 
 from utils.logger import log_info, log_error
 from utils.google_sheet_utils import replace_today_and_append
-from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
+from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst, clean_cell
 
 HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도", "우선순위"]
 SHEET_QUALITY_LOG = "선별품질로그"
@@ -85,7 +85,7 @@ def _expand_user_exclude_reason(user_reason: str) -> str:
     예) "[기업 범위 밖] 지방 중소기업 사례"
       → "재계 10대 그룹·금융권이 아닌 ... 대상 범위 밖 (지방 중소기업 사례)"
     카드 없이 자유 텍스트만 있으면 그대로 사용."""
-    s = str(user_reason or "").strip()
+    s = clean_cell(user_reason)
     if not s:
         return ""
     for card, explanation in EXCLUDE_CARD_EXPLANATIONS.items():
@@ -102,7 +102,7 @@ def _strip_novelty_warning(reason: str) -> str:
     GPT가 "최근 발송분과 비슷한 기사 = 좋은 예시"로 정반대 학습을 하게 된다
     (2026-08-14 사용자 지적). 사람이 경고를 보고도 승인했다는 사실 자체는 최종선택=V로
     이미 표현되므로, 예시 문구에서는 실제 A~E 근거만 남긴다."""
-    s = str(reason or "").strip()
+    s = clean_cell(reason)
     prefix = "⚠️ 최근 유사기사 발송됨 — "
     return s[len(prefix):].strip() if s.startswith(prefix) else s
 
@@ -110,7 +110,7 @@ def _strip_novelty_warning(reason: str) -> str:
 def _norm_headline(h: str) -> str:
     """헤드라인 비교용 정규화 (공백/특수문자 제거 — gpt_utils.cluster_by_tfidf와 동일 규칙)."""
     import re
-    return re.sub(r"[\s\W]+", "", str(h or ""))
+    return re.sub(r"[\s\W]+", "", clean_cell(h))
 
 
 def _resolve_good_bad_conflicts(good: list, bad: list) -> tuple:
@@ -196,8 +196,8 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         headline = str(row.get(headline_col, "")).strip()
         if not headline:
             continue
-        gpt_reason = str(row.get(reason_col, "") or "").strip()
-        user_reason = str(row.get(user_reason_col, "") or "").strip() if has_user_reason_col else ""
+        gpt_reason = clean_cell(row.get(reason_col, ""))
+        user_reason = clean_cell(row.get(user_reason_col, "")) if has_user_reason_col else ""
         is_selected = str(row.get(selected_col, "")).strip() == "V"
 
         if is_selected:
@@ -265,10 +265,10 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
             str(row.get(headline_col, "")),
             str(row.get(source_col, "")),
             str(row.get(url_col, "")),
-            str(row.get(reason_col, "") or ""),
-            str(row.get("GPT추천", "") or ""),
-            str(row.get("확신도", "") or ""),
-            str(row.get("우선순위", "") or ""),  # 당시 GPT 랭킹 — 랭킹 vs 사람 선택 일치율 분석용
+            clean_cell(row.get(reason_col, "")),
+            clean_cell(row.get("GPT추천", "")),
+            clean_cell(row.get("확신도", "")),
+            clean_cell(row.get("우선순위", "")),  # 당시 GPT 랭킹 — 랭킹 vs 사람 선택 일치율 분석용
         ])
 
     try:
@@ -348,16 +348,16 @@ def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤�
 
     rows = []
     for _, row in excluded.iterrows():
-        user_reason = str(row.get(user_reason_col, "") or "").strip()
+        user_reason = clean_cell(row.get(user_reason_col, ""))
         rows.append([
             today_str,
             str(row.get(headline_col, "")),
             str(row.get(source_col, "")),
             str(row.get(url_col, "")),
             # 사용자가 카드/세부로 남긴 사유가 있으면 그걸 우선 기록 (없으면 GPT 선정이유)
-            user_reason or str(row.get(reason_col, "") or ""),
-            str(row.get(gpt_col, "") or "") if gpt_col in df.columns else "",
-            str(row.get("확신도", "") or ""),
+            user_reason or clean_cell(row.get(reason_col, "")),
+            clean_cell(row.get(gpt_col, "")) if gpt_col in df.columns else "",
+            clean_cell(row.get("확신도", "")),
             EXCLUDED_KIND_USER,
         ])
 
@@ -368,6 +368,54 @@ def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤�
         log_info(f"🗂️ 제외후보에 사용자 제외분 {len(rows)}건 기록 ({today_str})")
     except Exception as e:
         log_error(f"⚠️ 사용자 제외분 기록 실패 (무시하고 계속): {e}")
+
+
+def update_keyword_approvals(df, keyword_col="키워드", selected_col="최종선택"):
+    """Job1이 기록해둔 오늘자 '키워드성과' 행에 최종승인수를 채워 넣는다.
+
+    왜 Job2에서 하나: 후보수/GPT추천수는 수집 시점(Job1)에 정해지지만 최종승인은 사람이
+    웹앱에서 확정한 뒤(Job2)에야 알 수 있다. 승인수까지 있어야 "추천은 되는데 실제로는
+    한 번도 안 뽑히는 키워드"를 구분할 수 있다 (2026-08-14 사용자 지적).
+
+    주의: SHEET_RAW에는 캡을 통과한 GPT 추천분만 있으므로, Job1 행에는 있는데 여기 없는
+    키워드는 승인 0건으로 채운다. Job1 행이 아예 없으면(수집 없이 발송만 한 경우) 건너뛴다."""
+    from utils.pipeline_config import KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER
+    from utils.google_sheet_utils import get_all_values
+
+    if keyword_col not in df.columns:
+        log_info(f"ℹ️ '{keyword_col}' 컬럼이 없어 키워드성과 승인수 갱신을 건너뜁니다.")
+        return
+
+    today_str = now_kst().strftime("%Y-%m-%d")
+    final_v = df[selected_col].fillna("").astype(str).str.strip() == "V"
+    approved_by_kw = (
+        df[final_v][keyword_col].map(clean_cell).value_counts().to_dict()
+    )
+
+    try:
+        values = get_all_values(SHEET_ID, KEYWORD_PERF_SHEET)
+    except Exception as e:
+        log_error(f"⚠️ 키워드성과 조회 실패 (승인수 갱신 건너뜀): {e}")
+        return
+
+    today_rows = [r for r in values if r and len(r) >= 4 and str(r[0]).strip() == today_str]
+    if not today_rows:
+        log_info("ℹ️ 오늘자 키워드성과 행이 없어 승인수 갱신을 건너뜁니다 (수집 없이 발송만 한 경우).")
+        return
+
+    updated = []
+    for r in today_rows:
+        kw = clean_cell(r[1])
+        updated.append([today_str, kw, clean_cell(r[2]), clean_cell(r[3]),
+                        str(approved_by_kw.get(kw, 0))])
+
+    try:
+        replace_today_and_append(SHEET_ID, KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER,
+                                  today_str, updated, retention_days=60)
+        total_approved = sum(approved_by_kw.values())
+        log_info(f"📈 키워드성과 승인수 갱신: {len(updated)}개 키워드 / 승인 {total_approved}건 반영")
+    except Exception as e:
+        log_error(f"⚠️ 키워드성과 승인수 갱신 실패 (무시하고 계속): {e}")
 
 
 def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
@@ -399,9 +447,12 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
 
     # TOP15일치율: GPT가 우선순위(1~15)를 매긴 기사 중 사람이 실제 승인한 비율.
     # "GPT의 중요도 판단이 사람과 얼마나 일치하나"를 매일 수치로 남긴다 (랭킹 개선 근거).
+    # ⚠️ fillna("") 필수: 시트의 빈 셀은 NaN이고 NaN은 `!= ""` 비교에서 True가 되어
+    #    순위가 없는 행까지 "순위 매겨진 건"으로 세어버린다. 그러면 분모가 전체 건수가 되어
+    #    TOP15일치율이 정확도(승인/추천)와 항상 같은 값이 된다 (2026-08-14 사용자 지적으로 발견).
     top15_str = ""
     if "우선순위" in df.columns:
-        ranked = df["우선순위"].astype(str).str.strip() != ""
+        ranked = df["우선순위"].fillna("").astype(str).str.strip() != ""
         ranked_count = int(ranked.sum())
         if ranked_count > 0:
             top15_str = f"{int((ranked & final_v).sum()) / ranked_count:.1%}"
