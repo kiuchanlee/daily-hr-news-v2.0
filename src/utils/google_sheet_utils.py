@@ -6,10 +6,71 @@ from google.oauth2.service_account import Credentials
 import gspread
 from datetime import datetime, timedelta
 from utils.pipeline_config import now_kst
+from utils.logger import log_error  # logger는 pipeline_config만 참조하므로 순환 임포트 없음
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file("creds.json", scopes=SCOPES)
 gc = gspread.authorize(creds)
+
+
+def apply_table_borders(worksheet, header_row: int, n_data_rows: int, n_cols: int,
+                         header_span: int = 1):
+    """데이터가 채워진 범위에만 격자 테두리를 그리고, 그 아래 남은 범위의 테두리는 지운다.
+
+    왜 필요한가: 코드가 매일 쓰는 행 수가 달라지는데(29건/50건 등), 시트에 테두리를 고정으로
+    그려두면 데이터가 적은 날엔 빈 칸에도 표가 남아 실제보다 커 보인다. 반대로 안 그리면
+    행이 늘어난 날 표가 안 따라온다. 그래서 쓸 때마다 실제 행 수에 맞춰 다시 그린다.
+
+    ⚠️ 이 함수는 Sheets API의 updateBorders만 사용하므로 **테두리 외의 서식은 건드리지 않는다**
+    (헤더 굵게, 셀 배경색, 글꼴, 숫자 서식, 열 너비 등은 그대로 유지됨).
+    조건부 서식으로는 테두리를 지정할 수 없어서 API로 처리하는 것.
+
+    header_row: 1-based 헤더 시작 행 / header_span: 헤더가 차지하는 행 수(차트 탭은 2)
+    실패해도 데이터는 이미 저장된 뒤이므로 예외를 삼키고 경고만 남긴다."""
+    try:
+        thin = {"style": "SOLID", "color": {"red": 0.75, "green": 0.75, "blue": 0.75}}
+        thick = {"style": "SOLID_THICK", "color": {"red": 0.4, "green": 0.4, "blue": 0.4}}
+        none = {"style": "NONE"}
+        sid = worksheet.id
+
+        def rng(start_row_0, end_row_0, end_col_0):
+            return {"sheetId": sid, "startRowIndex": start_row_0, "endRowIndex": end_row_0,
+                    "startColumnIndex": 0, "endColumnIndex": end_col_0}
+
+        header_start = header_row - 1                     # 0-based
+        table_end = header_start + header_span + n_data_rows
+        max_rows = max(worksheet.row_count, table_end + 1)
+        max_cols = max(worksheet.col_count, n_cols)
+
+        requests = []
+        # ① 표 아래(그리고 오른쪽 여분 열)의 테두리 제거 — 행이 줄었을 때 옛 표가 남지 않게
+        if table_end < max_rows:
+            requests.append({"updateBorders": {
+                "range": rng(table_end, max_rows, max_cols),
+                "top": none, "bottom": none, "left": none, "right": none,
+                "innerHorizontal": none, "innerVertical": none}})
+        if n_cols < max_cols:
+            requests.append({"updateBorders": {
+                "range": {"sheetId": sid, "startRowIndex": header_start, "endRowIndex": table_end,
+                          "startColumnIndex": n_cols, "endColumnIndex": max_cols},
+                "top": none, "bottom": none, "left": none, "right": none,
+                "innerHorizontal": none, "innerVertical": none}})
+
+        # ② 헤더+데이터 전체에 격자
+        if table_end > header_start and n_cols > 0:
+            requests.append({"updateBorders": {
+                "range": rng(header_start, table_end, n_cols),
+                "top": thin, "bottom": thin, "left": thin, "right": thin,
+                "innerHorizontal": thin, "innerVertical": thin}})
+            # ③ 헤더 행만 굵은 테두리로 강조 (②보다 뒤에 와야 덮어씀)
+            requests.append({"updateBorders": {
+                "range": rng(header_start, header_start + header_span, n_cols),
+                "top": thick, "bottom": thick, "left": thick, "right": thick}})
+
+        if requests:
+            worksheet.spreadsheet.batch_update({"requests": requests})
+    except Exception as e:
+        log_error(f"⚠️ 표 테두리 적용 실패 (데이터는 정상 저장됨): {e}")
 
 
 def upload_to_google_sheet(df, sheet_id, sheet_name):
@@ -18,6 +79,7 @@ def upload_to_google_sheet(df, sheet_id, sheet_name):
     worksheet.batch_clear(["A3:Z"])
     set_with_dataframe(worksheet, df, row=3, col=1)
     worksheet.update("A2", [[f"업데이트 시각: {now_kst().strftime('%Y-%m-%d %H:%M:%S')} (KST)"]])
+    apply_table_borders(worksheet, header_row=3, n_data_rows=len(df), n_cols=len(df.columns))
     print("✅ Google 스프레드시트 저장 완료!")
 
 
@@ -46,6 +108,7 @@ def write_sheet_from_dataframe(df, sheet_id, sheet_name, header_row=3):
     worksheet = sheet.worksheet(sheet_name)
     worksheet.batch_clear([f"A{header_row}:Z"])
     set_with_dataframe(worksheet, df, row=header_row, col=1)
+    apply_table_borders(worksheet, header_row=header_row, n_data_rows=len(df), n_cols=len(df.columns))
 
 
 def get_all_values(sheet_id, sheet_name):
@@ -130,3 +193,4 @@ def replace_today_and_append(sheet_id, sheet_name, header: list, today_str: str,
     grid = [header] + kept_old_rows + new_rows
     worksheet.clear()
     worksheet.update("A1", grid, value_input_option="USER_ENTERED")
+    apply_table_borders(worksheet, header_row=1, n_data_rows=len(grid) - 1, n_cols=len(header))

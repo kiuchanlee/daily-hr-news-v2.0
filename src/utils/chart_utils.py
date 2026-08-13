@@ -97,6 +97,9 @@ def _write_histories_to_sheet(histories: dict):
         worksheet = sheet.worksheet(SHEET_CHART)
         worksheet.clear()
         worksheet.update("A1", grid, value_input_option="USER_ENTERED")
+        from utils.google_sheet_utils import apply_table_borders
+        apply_table_borders(worksheet, header_row=1, n_data_rows=len(data_rows),
+                            n_cols=len(header2), header_span=2)
         log_info(f"🗂️ '{SHEET_CHART}' 시트에 yfinance 값 기록 완료 ({max_len}행)")
     except Exception as e:
         log_error(f"⚠️ '차트' 시트 기록 실패 (이메일 발송에는 영향 없음): {e}")

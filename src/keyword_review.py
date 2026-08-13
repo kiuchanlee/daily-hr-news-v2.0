@@ -14,7 +14,7 @@ import sys
 
 from utils.logger import log_info, log_error
 from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
-from utils.google_sheet_utils import get_all_values, get_or_create_worksheet
+from utils.google_sheet_utils import get_all_values, get_or_create_worksheet, apply_table_borders
 from utils.openai_client import get_client
 
 REVIEW_LOOKBACK_DAYS = 30
@@ -139,6 +139,7 @@ def main():
     ws = get_or_create_worksheet(SHEET_ID, SUGGESTION_SHEET)
     ws.clear()
     ws.update("A1", rows, value_input_option="USER_ENTERED")
+    apply_table_borders(ws, header_row=1, n_data_rows=len(rows) - 1, n_cols=len(rows[0]))
     log_info(f"✅ 키워드 제안 {len(rows) - 1}건을 '{SUGGESTION_SHEET}' 탭에 기록 "
              f"(추가 {len(data.get('add', []))} / 정리 {len(data.get('remove', []))}) — "
              f"검토 후 '키워드' 탭에 직접 반영하세요.")
