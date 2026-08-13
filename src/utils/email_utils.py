@@ -140,7 +140,7 @@ def _to_float(v) -> float:
     return float(str(v).replace(",", "").strip())
 
 
-def build_stat_tile(row, colspan=None) -> str:
+def build_stat_tile(row, colspan=None, unit: str = "") -> str:
     item_name = str(row[1])
     try:
         price = f"{round(_to_float(row[2])):,}"
@@ -148,6 +148,11 @@ def build_stat_tile(row, colspan=None) -> str:
         pct_val = _to_float(row[4])
     except (ValueError, IndexError):
         return ""
+    # 단위 표기: 환율은 "1,416원/달러", 개별종목은 "43,300원" (unit 인자로 전달됨).
+    # 지수(KOSPI/S&P500 등)는 단위 없음.
+    if not unit and "환율" in item_name:
+        unit = "원/달러"
+    price = f"{price}{unit}"
     is_positive = change_val >= 0
     color = C["up"] if is_positive else C["down"]
     tint = C["upTint"] if is_positive else C["downTint"]
@@ -168,16 +173,16 @@ def build_stat_tile(row, colspan=None) -> str:
     </td>"""
 
 
-def build_tile_grid(rows) -> str:
+def build_tile_grid(rows, unit: str = "") -> str:
     if not rows:
         return ""
     html_out = '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; max-width:100%; table-layout:fixed; mso-table-lspace:0pt; mso-table-rspace:0pt;">'
     for r in range(0, len(rows), 2):
         has_second = r + 1 < len(rows)
         html_out += "<tr>"
-        html_out += build_stat_tile(rows[r], colspan=None if has_second else 2)
+        html_out += build_stat_tile(rows[r], colspan=None if has_second else 2, unit=unit)
         if has_second:
-            html_out += build_stat_tile(rows[r + 1])
+            html_out += build_stat_tile(rows[r + 1], unit=unit)
         html_out += "</tr>"
     html_out += "</table>"
     return html_out
@@ -188,9 +193,9 @@ def build_stock_section(stock_rows) -> str:
         return ""
     first, rest = stock_rows[0], stock_rows[1:]
     out = f"""<table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%; max-width:100%; table-layout:fixed; mso-table-lspace:0pt; mso-table-rspace:0pt;">
-    <tr>{build_stat_tile(first, colspan=2)}</tr>
+    <tr>{build_stat_tile(first, colspan=2, unit="원")}</tr>
   </table>"""
-    out += build_tile_grid(rest)
+    out += build_tile_grid(rest, unit="원")  # 개별종목은 원 단위 표기
     return out
 
 

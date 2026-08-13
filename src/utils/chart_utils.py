@@ -154,9 +154,10 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     step = max(1, len(dates) // 6)
     tick_idx = x_idx[::step]
     if tick_idx[-1] != x_idx[-1]:  # 가장 최근(오늘) 날짜가 thinning으로 빠지면 항상 다시 포함
-        # 바로 앞 라벨과 너무 가까우면(예: 원/달러처럼 데이터 포인트 수가 딱 안 맞아떨어지는
-        # 경우) 겹쳐 보이므로, 그 경우엔 앞 라벨을 빼고 최신 날짜로 교체한다.
-        min_gap = max(1, step // 2)
+        # 바로 앞 라벨과 간격이 한 step만큼 충분히 벌어지지 않으면 겹쳐 보이므로, 그 경우엔
+        # 앞 라벨을 빼고 최신 날짜로 교체한다. (step//2로는 회전된 날짜 라벨의 실제 폭을
+        # 감당 못해 삼성화재/KOSPI/S&P500에서 마지막 라벨이 겹치는 현상이 재발했음 → 0.8*step)
+        min_gap = max(1, round(step * 0.8))
         if len(tick_idx) > 1 and (x_idx[-1] - tick_idx[-1]) < min_gap:
             tick_idx = tick_idx[:-1]
         tick_idx = tick_idx + [x_idx[-1]]
@@ -164,22 +165,26 @@ def _render_line_chart(dates, values, title: str) -> bytes:
     ax.set_xticklabels([dates[i] for i in tick_idx], rotation=45, fontsize=13)  # +10% (12→13)
 
     ax.tick_params(axis="y", labelsize=15)  # +10% (14→15)
-    value_fmt = _format_man if title == "삼성화재 주가" else (lambda v: f"{v:,.0f}")
+    if title == "삼성화재 주가":
+        value_fmt = _format_man
+    elif title == "원/달러 환율":
+        value_fmt = lambda v: f"{v:,.0f}원"  # 환율은 축/데이터 라벨 모두 원 표기 (예: 1,500원)
+    else:
+        value_fmt = lambda v: f"{v:,.0f}"
     if title == "삼성화재 주가":
         # 눈금을 5만원 배수로 고정 — MaxNLocator가 2.5만 같은 어중간한 간격을 고르면
         # "67.5만"처럼 소수점 라벨이 생기는 문제 방지 (5만/10만 단위만 표기)
         from matplotlib.ticker import MultipleLocator
         ax.yaxis.set_major_locator(MultipleLocator(50000))
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_man(v)))  # 만원 단위 (70만)
     else:
         ax.yaxis.set_major_locator(MaxNLocator(nbins=6))  # 축 눈금 자동으로 적당히 나눔
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))  # 1,000단위 콤마
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: value_fmt(v)))
 
     # 최고점/최저점 값 라벨. 위아래로 그릴 공간을 미리 넉넉히 확보해서(y축 여백) 그래프
-    # 밖으로 잘리거나 선/마커와 겹치지 않게 한다.
+    # 밖으로 잘리거나 선/마커·테두리와 겹치지 않게 한다.
     ymin, ymax = min(values), max(values)
     yr = (ymax - ymin) or (abs(ymax) * 0.05 or 1)
-    y_lo, y_hi = ymin - yr * 0.12, ymax + yr * 0.18
+    y_lo, y_hi = ymin - yr * 0.22, ymax + yr * 0.26  # 라벨 높이만큼 위아래 여백 확대
     if title == "삼성화재 주가":
         # y축 범위를 5만원 배수 경계로 스냅 — MultipleLocator(50000) 눈금이 범위 안에
         # 1개만 걸려 축이 허전해지는 것 방지 + 최저점 라벨이 축 아래로 잘리는 것 방지
@@ -187,16 +192,28 @@ def _render_line_chart(dates, values, title: str) -> bytes:
         y_lo = math.floor(y_lo / 50000) * 50000
         y_hi = math.ceil(y_hi / 50000) * 50000
     ax.set_ylim(y_lo, y_hi)
+    # 최고/최저점이 좌우 끝에 있을 때 라벨이 차트 테두리 밖으로 나가지 않게 좌우 여백도 확보
+    ax.set_xlim(-1.2, len(x_idx) - 1 + 1.2)
+
+    def _annotate_extreme(i, v, above: bool, color: str):
+        """최고/최저 라벨을 점 위/아래에 그리되, 점이 차트 좌우 가장자리(15% 이내)에 있으면
+        라벨을 안쪽으로 정렬해 테두리 선과 겹치지 않게 한다."""
+        n = len(x_idx)
+        if i <= n * 0.15:
+            ha, dx = "left", -2
+        elif i >= n * 0.85:
+            ha, dx = "right", 2
+        else:
+            ha, dx = "center", 0
+        dy = 10 if above else -16
+        ax.annotate(value_fmt(v), (x_idx[i], v), textcoords="offset points",
+                    xytext=(dx, dy), ha=ha, fontsize=13, fontweight="bold", color=color)
 
     max_i = values.index(ymax)
     min_i = values.index(ymin)
-    ax.annotate(value_fmt(values[max_i]), (x_idx[max_i], values[max_i]),
-                textcoords="offset points", xytext=(0, 9), ha="center",
-                fontsize=13, fontweight="bold", color="#C0392B")  # +20% (11→13)
+    _annotate_extreme(max_i, values[max_i], above=True, color="#C0392B")
     if min_i != max_i:
-        ax.annotate(value_fmt(values[min_i]), (x_idx[min_i], values[min_i]),
-                    textcoords="offset points", xytext=(0, -14), ha="center",
-                    fontsize=13, fontweight="bold", color="#2F5597")  # +20% (11→13)
+        _annotate_extreme(min_i, values[min_i], above=False, color="#2F5597")
 
     # 보조 그리드라인 (x/y축 눈금 기준, 데이터 선보다 뒤로 깔림)
     ax.grid(True, axis="both", color="#D9D9D9", linewidth=0.6, alpha=0.7)
