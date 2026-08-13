@@ -4,7 +4,7 @@
 from gspread_dataframe import set_with_dataframe, get_as_dataframe
 from google.oauth2.service_account import Credentials
 import gspread
-from datetime import datetime
+from datetime import datetime, timedelta
 from utils.pipeline_config import now_kst
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
@@ -78,11 +78,13 @@ def sheet_has_date_entry(sheet_id, sheet_name, date_str, date_col_index=0) -> bo
 
 
 def replace_today_and_append(sheet_id, sheet_name, header: list, today_str: str, new_rows: list,
-                              date_col_index: int = 0):
+                              date_col_index: int = 0, retention_days: int | None = None):
     """발송이력처럼 "오늘 여러 번 다시 보내도 오늘 것은 최종 1벌만 남기고, 이전 날짜 기록은
     그대로 누적 유지"해야 하는 시트에 쓴다. 헤더가 없으면 새로 붙인다.
     (전체를 다시 읽어서 오늘자 행만 걸러내고 새로 쓰는 방식 — 발송이력처럼 소량 데이터라
-    매번 통째로 다시 쓰는 게 개별 행 삭제보다 훨씬 단순하고 안전함.)"""
+    매번 통째로 다시 쓰는 게 개별 행 삭제보다 훨씬 단순하고 안전함.)
+    retention_days: 지정하면 그보다 오래된 행은 정리 (키워드성과처럼 매일 수백 행씩 쌓여
+    무한히 커지면 곤란한 로그용 — 발송이력/선별품질로그는 None으로 전체 보존)."""
     worksheet = get_or_create_worksheet(sheet_id, sheet_name)
     existing = worksheet.get_all_values()
 
@@ -95,6 +97,14 @@ def replace_today_and_append(sheet_id, sheet_name, header: list, today_str: str,
         row for row in body
         if not (row and len(row) > date_col_index and row[date_col_index] == today_str)
     ]
+
+    if retention_days is not None:
+        from utils.pipeline_config import now_kst as _now_kst
+        cutoff_str = (_now_kst() - timedelta(days=retention_days)).strftime("%Y-%m-%d")
+        kept_old_rows = [
+            row for row in kept_old_rows
+            if row and len(row) > date_col_index and str(row[date_col_index]).strip()[:10] >= cutoff_str
+        ]
 
     grid = [header] + kept_old_rows + new_rows
     worksheet.clear()

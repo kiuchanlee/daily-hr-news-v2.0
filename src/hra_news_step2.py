@@ -17,6 +17,7 @@ from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_a
 from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED, now_kst
 
 EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
+KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수"]
 
 
 def get_naver_news_body(url: str) -> str:
@@ -112,6 +113,26 @@ def main():
                 log_info(f"🗂️ 제외후보 {len(excl_rows)}건 로그 완료 ({SHEET_EXCLUDED} 탭)")
         except Exception as e:
             log_error(f"⚠️ 제외후보 로그 실패 (무시하고 계속): {e}")
+
+        # ── 3.6 키워드성과 로그: 키워드별 "후보수/GPT추천수"를 매일 기록 ──
+        # step0의 자동 휴면(최근 30일 GPT추천 0건 키워드 제외)과 월간 키워드 리뷰의 원천 데이터.
+        # 테스트 모드에서는 기록하지 않음 (10개 키워드만 도는 왜곡된 수치가 섞이면 안 됨).
+        if os.getenv("TEST_MODE", "").lower() != "true":
+            try:
+                today_str = now_kst().strftime("%Y-%m-%d")
+                grouped = df.groupby(df["키워드"].astype(str).str.strip())
+                perf_rows = []
+                for kw, g in grouped:
+                    if not kw:
+                        continue
+                    gpt_count = int((g.get("GPT추천", "").astype(str).str.strip() == "V").sum())
+                    perf_rows.append([today_str, kw, str(len(g)), str(gpt_count)])
+                if perf_rows:
+                    replace_today_and_append(sheet_id, "키워드성과", KEYWORD_PERF_HEADER,
+                                              today_str, perf_rows, retention_days=60)
+                    log_info(f"📈 키워드성과 {len(perf_rows)}개 키워드 기록 (60일 보관)")
+            except Exception as e:
+                log_error(f"⚠️ 키워드성과 로그 실패 (무시하고 계속): {e}")
     else:
         log_error("⚠️ SHEET_ID 환경변수 없음 → 시트 업로드 건너뜀")
 

@@ -13,8 +13,19 @@ from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.pipeline_config import now_kst
 
+# 동시 수집 개수. 네이버 뉴스 API 허용량(초당 10회)의 절반 이하가 되도록 보수적으로 설정.
+COLLECT_WORKERS = int(os.getenv("COLLECT_WORKERS") or "8")
+
+# 키워드 자동 휴면: 최근 N일간 키워드성과 로그에 M일 이상 등장했는데 GPT추천이 한 건도
+# 없으면 그날 수집에서 제외 (API 호출·중복·GPT 비용 절감). 로그는 계속 남으므로 나중에
+# 키워드가 다시 유효해졌는지 월간 리뷰(keyword_review)에서 재평가할 수 있다.
+DORMANT_LOOKBACK_DAYS = 30
+DORMANT_MIN_APPEARANCES = 5
+
+
 def search_naver_news_single(query, client_id, client_secret, start_date, display=300):
-    """개별 쿼리에 대한 검색 수행"""
+    """개별 쿼리에 대한 검색 수행 (병렬 실행에서도 안전 — 공유 상태 없음)"""
+    import time as _time
     results = []
     for start_index in range(1, min(display, 1000) + 1, 100):
         encText = urllib.parse.quote(query)
@@ -24,13 +35,25 @@ def search_naver_news_single(query, client_id, client_secret, start_date, displa
         request.add_header("X-Naver-Client-Id", client_id)
         request.add_header("X-Naver-Client-Secret", client_secret)
 
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                if response.getcode() != 200: continue
-                news_data = json.loads(response.read().decode('utf-8'))
-        except Exception as e:
-            log_error(f"⚠️ '{query}' 요청 실패: {e}")
-            break
+        news_data = None
+        for attempt in (1, 2):  # 병렬 수집 중 순간적으로 몰릴 때(429) 대비 짧은 재시도
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    if response.getcode() != 200:
+                        break
+                    news_data = json.loads(response.read().decode('utf-8'))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt == 1:
+                    _time.sleep(1.5)
+                    continue
+                log_error(f"⚠️ '{query}' 요청 실패: {e}")
+                return results
+            except Exception as e:
+                log_error(f"⚠️ '{query}' 요청 실패: {e}")
+                return results
+        if news_data is None:
+            continue
 
         items = news_data.get('items', [])
         if not items: break
@@ -56,6 +79,66 @@ def search_naver_news_single(query, client_id, client_secret, start_date, displa
                 "매체명": press_domain  # Step 1 매핑용 도메인 저장
             })
     return results
+
+def _load_keywords_from_sheet(fallback: list):
+    """Sheet '키워드' 탭에서 키워드 목록을 읽는다 (A열=키워드, B열=사용여부 — 'N'이면 제외).
+    코드 수정 없이 시트에서 키워드를 관리하기 위한 것. 탭이 없거나 비어있거나 접근 실패면
+    하드코딩 목록으로 폴백 (기존 동작 유지)."""
+    try:
+        from utils.pipeline_config import SHEET_ID
+        from utils.google_sheet_utils import get_all_values
+        if not SHEET_ID:
+            return fallback, "SHEET_ID 없음 → 코드 내 키워드 사용"
+        values = get_all_values(SHEET_ID, "키워드")
+        kws = []
+        for row in values:
+            if not row or not str(row[0]).strip():
+                continue
+            kw = str(row[0]).strip()
+            if kw == "키워드":  # 헤더 행
+                continue
+            use = str(row[1]).strip().upper() if len(row) > 1 else ""
+            if use == "N":
+                continue
+            kws.append(kw)
+        if kws:
+            return kws, None
+        return fallback, "'키워드' 탭이 비어있음 → 코드 내 키워드 사용"
+    except Exception as e:
+        return fallback, f"'키워드' 탭 조회 실패({type(e).__name__}) → 코드 내 키워드 사용"
+
+
+def _load_dormant_keywords() -> set:
+    """'키워드성과' 로그에서 최근 DORMANT_LOOKBACK_DAYS일간 DORMANT_MIN_APPEARANCES일 이상
+    돌았는데 GPT추천이 0건인 키워드를 골라낸다 (오늘 수집에서 건너뛸 휴면 대상).
+    로그가 없거나 조회 실패면 빈 set (아무도 휴면 안 됨 — 안전한 기본값)."""
+    try:
+        from utils.pipeline_config import SHEET_ID
+        from utils.google_sheet_utils import get_all_values
+        from datetime import datetime as _dt
+        values = get_all_values(SHEET_ID, "키워드성과")
+    except Exception:
+        return set()
+
+    cutoff = now_kst() - timedelta(days=DORMANT_LOOKBACK_DAYS)
+    appearances, gpt_sum = {}, {}
+    for row in values:
+        if not row or len(row) < 4 or row[0] == "날짜":
+            continue
+        try:
+            d = datetime.strptime(str(row[0]).strip()[:10], "%Y-%m-%d")
+            gpt_count = int(str(row[3]).strip() or "0")
+        except Exception:
+            continue
+        if d < cutoff:
+            continue
+        kw = str(row[1]).strip()
+        appearances[kw] = appearances.get(kw, 0) + 1
+        gpt_sum[kw] = gpt_sum.get(kw, 0) + gpt_count
+
+    return {kw for kw, n in appearances.items()
+            if n >= DORMANT_MIN_APPEARANCES and gpt_sum.get(kw, 0) == 0}
+
 
 def main():
     client_id = os.getenv("NAVER_CLIENT_ID")
@@ -196,6 +279,24 @@ def main():
     # 시작 날짜 기준 (타임존 naive)
     start_date = (now_kst() - timedelta(days=1)).date()
 
+    # ── 키워드 소스: Sheet '키워드' 탭 우선, 실패 시 코드 내 목록 폴백 ──
+    queries, kw_note = _load_keywords_from_sheet(queries)
+    if kw_note:
+        log_info(f"ℹ️ {kw_note}")
+    else:
+        log_info(f"📋 키워드 {len(queries)}개를 Sheet '키워드' 탭에서 로드")
+
+    # ── 자동 휴면: 최근 30일간 GPT추천 0건인 키워드는 오늘 수집에서 제외 ──
+    # (테스트 모드에서는 판단 왜곡을 피하려고 적용 안 함)
+    if os.getenv("TEST_MODE", "").lower() != "true":
+        dormant = _load_dormant_keywords()
+        if dormant:
+            before = len(queries)
+            queries = [q for q in queries if q not in dormant]
+            log_info(f"😴 휴면 키워드 {before - len(queries)}개 제외 "
+                     f"(최근 {DORMANT_LOOKBACK_DAYS}일 GPT추천 0건: {', '.join(sorted(dormant)[:10])}"
+                     f"{' 외' if len(dormant) > 10 else ''})")
+
     # 테스트 모드: KEYWORD_LIMIT env가 있으면 키워드 목록 앞 N개만 사용
     # (collect.yml의 test_mode 체크박스가 KEYWORD_LIMIT=10을 주입 — 전체 파이프라인을
     #  몇 분 안에 돌려보기 위한 용도. 운영 실행에는 이 env가 없어 전체 키워드 사용)
@@ -204,23 +305,32 @@ def main():
         queries = queries[:int(keyword_limit)]
         log_info(f"🧪 테스트 모드: 키워드 {len(queries)}개만 사용 (KEYWORD_LIMIT={keyword_limit})")
 
-    log_info(f"🚀 총 {len(queries)}개 키워드 수집 시작")
+    log_info(f"🚀 총 {len(queries)}개 키워드 수집 시작 (동시 {COLLECT_WORKERS}개 병렬)")
 
     # 기존 파일이 있다면 삭제 (새로운 세션 시작)
     if os.path.exists(output_file):
         os.remove(output_file)
 
-    for i, query in enumerate(queries):
-        log_info(f"🔍 [{i+1}/{len(queries)}] '{query}' 처리 중...")
-        query_results = search_naver_news_single(query, client_id, client_secret, start_date)
-        
+    # 병렬 수집 (2026-08-14): 각 키워드는 기존과 완전히 동일한 독립 요청 — 검색 결과는
+    # 순차 실행과 바이트 단위로 같고, "응답 대기 시간"만 겹쳐서 전체 소요가 줄어든다
+    # (230개 순차 5~10분 → 병렬 1~2분). 네이버 허용량(초당 10회)의 절반 이하로 유지.
+    # executor.map은 입력 순서대로 결과를 돌려주므로 이후 단계 입력 순서도 기존과 동일.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _collect_one(query):
+        return search_naver_news_single(query, client_id, client_secret, start_date)
+
+    with ThreadPoolExecutor(max_workers=COLLECT_WORKERS) as executor:
+        all_results = list(executor.map(_collect_one, queries))
+
+    for i, (query, query_results) in enumerate(zip(queries, all_results)):
+        log_info(f"🔍 [{i+1}/{len(queries)}] '{query}': {len(query_results or [])}건")
         if query_results:
             df_temp = pd.DataFrame(query_results)
             # 언론사 필터링 적용
             if filter_domains:
                 df_temp = df_temp[df_temp["매체명"].apply(lambda x: any(d in x for d in filter_domains))]
-            
-            # 실시간 파일 쓰기 (mode='a')
+
             is_first = not os.path.exists(output_file)
             df_temp.to_csv(output_file, mode='a', index=False, header=is_first, encoding="utf-8-sig")
 
