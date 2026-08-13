@@ -14,13 +14,13 @@ from utils.logger import log_info, log_error
 from utils.google_sheet_utils import replace_today_and_append
 from utils.pipeline_config import SHEET_ID, SHEET_HISTORY
 
-HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
+HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도", "우선순위"]
 SHEET_QUALITY_LOG = "선별품질로그"
 # 참고(2026-08-13): SHEET_RAW("API수집결과")에는 애초에 GPT추천 통과분만 업로드되는 구조라
 # (hra_news_step2.py의 selected_mask 필터), "전체후보"≡"GPT추천수"이고 "사용자추가"는 항상 0,
 # "유지"≡"최종승인수"가 된다. 과거에 쌓인 행과의 호환을 위해 기존 컬럼은 유지하되,
 # 실제 판단 지표는 새로 추가한 "정확도(승인/추천)" — 최종승인수÷GPT추천수(정밀도) — 를 쓴다.
-QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도"]
+QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율"]
 
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 RETENTION_DAYS = 60
@@ -152,6 +152,7 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
             str(row.get(reason_col, "") or ""),
             str(row.get("GPT추천", "") or ""),
             str(row.get("확신도", "") or ""),
+            str(row.get("우선순위", "") or ""),  # 당시 GPT 랭킹 — 랭킹 vs 사람 선택 일치율 분석용
         ])
 
     try:
@@ -227,13 +228,23 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     precision_str = f"{precision:.1%}" if precision is not None else ""
     avg7_str = f"{avg7:.1%}" if avg7 is not None else ""
 
+    # TOP15일치율: GPT가 우선순위(1~15)를 매긴 기사 중 사람이 실제 승인한 비율.
+    # "GPT의 중요도 판단이 사람과 얼마나 일치하나"를 매일 수치로 남긴다 (랭킹 개선 근거).
+    top15_str = ""
+    if "우선순위" in df.columns:
+        ranked = df["우선순위"].astype(str).str.strip() != ""
+        ranked_count = int(ranked.sum())
+        if ranked_count > 0:
+            top15_str = f"{int((ranked & final_v).sum()) / ranked_count:.1%}"
+
     row = [today_str, str(total), str(gpt_count), str(final_count), str(kept), str(added), str(removed),
-           precision_str, avg7_str]
+           precision_str, avg7_str, top15_str]
     try:
         replace_today_and_append(SHEET_ID, SHEET_QUALITY_LOG, QUALITY_LOG_HEADER, today_str, [row])
         log_info(
             f"📊 선별품질로그 기록: 전체 {total} / GPT추천 {gpt_count} / 최종승인 {final_count} "
-            f"/ 사용자제외 {removed} / 정확도 {precision_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'}"
+            f"/ 사용자제외 {removed} / 정확도 {precision_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'} "
+            f"/ TOP15일치율 {top15_str or 'n/a'}"
         )
     except Exception as e:
         log_error(f"⚠️ 선별품질로그 기록 실패: {e}")
