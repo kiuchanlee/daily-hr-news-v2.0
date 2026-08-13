@@ -44,7 +44,7 @@ SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL", "gpt-5.4-mini")
 # 나눠 처리하다 보니 요약보다 호출 비용이 훨씬 큰 지점 — 분류형 태스크라 퓨샷 예시가 이미
 # 풍부하므로 gpt-4o-mini로 낮춰도 품질이 유지되는지 A/B 테스트해볼 것을 제안.
 # (기본값은 그대로 gpt-4o — 실제 교체는 이 환경변수로 사용자가 직접 켜고 품질을 비교해보고 결정)
-SELECTION_GPT_MODEL = os.getenv("SELECTION_GPT_MODEL", "gpt-4o")
+SELECTION_GPT_MODEL = os.getenv("SELECTION_GPT_MODEL") or "gpt-4o"  # 빈 문자열도 기본값 처리 (Actions vars 미설정 대비)
 
 # JOB1 결과물을 Sheet/메일/웹앱에 노출하는 최대 건수. GPT가 이보다 많이 선택하면 매체 신뢰도
 # 점수(gpt_utils.MEDIA_PRIORITY_MAP) 기준 상위 건만 남기고 나머지는 SHEET_EXCLUDED로 로그된다.

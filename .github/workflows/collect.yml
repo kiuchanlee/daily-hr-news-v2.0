@@ -50,6 +50,10 @@ jobs:
           echo "SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}" >> "$GITHUB_ENV"
           echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
           echo "APPROVAL_PAGE_URL=${{ secrets.APPROVAL_PAGE_URL }}" >> "$GITHUB_ENV"
+          # A/B 실험용 (저장소 Settings → Secrets and variables → Actions → Variables 탭에서
+          # 코드 수정 없이 변경 가능. 미설정이면 코드 기본값 gpt-4o / 40 사용)
+          echo "SELECTION_GPT_MODEL=${{ vars.SELECTION_GPT_MODEL }}" >> "$GITHUB_ENV"
+          echo "FEWSHOT_EXAMPLES_CAP=${{ vars.FEWSHOT_EXAMPLES_CAP }}" >> "$GITHUB_ENV"
 
       - name: 테스트 모드 환경변수 설정 (test_mode 체크 시에만)
         if: ${{ inputs.test_mode }}

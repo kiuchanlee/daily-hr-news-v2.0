@@ -20,7 +20,7 @@ SHEET_QUALITY_LOG = "선별품질로그"
 # (hra_news_step2.py의 selected_mask 필터), "전체후보"≡"GPT추천수"이고 "사용자추가"는 항상 0,
 # "유지"≡"최종승인수"가 된다. 과거에 쌓인 행과의 호환을 위해 기존 컬럼은 유지하되,
 # 실제 판단 지표는 새로 추가한 "정확도(승인/추천)" — 최종승인수÷GPT추천수(정밀도) — 를 쓴다.
-QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율"]
+QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율", "실험설정"]
 
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 RETENTION_DAYS = 60
@@ -302,8 +302,17 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
         if ranked_count > 0:
             top15_str = f"{int((ranked & final_v).sum()) / ranked_count:.1%}"
 
+    # 실험설정: 그날의 정확도가 "어떤 설정에서" 나온 값인지 매일 함께 기록 — 설정을 바꾼
+    # 전후로 정확도가 실제로 움직이는지 나중에 대조할 수 있게 하는 A/B 실험 장치.
+    # (환경변수만 바꾸면 다음 실행부터 자동으로 새 설정이 태그됨)
+    experiment_config = (
+        f"model={os.getenv('SELECTION_GPT_MODEL') or 'gpt-4o'}"
+        f";fewshot_cap={os.getenv('FEWSHOT_EXAMPLES_CAP') or '40'}"
+        f";예시선택=유사도"
+    )
+
     row = [today_str, str(total), str(gpt_count), str(final_count), str(kept), str(added), str(removed),
-           precision_str, avg7_str, top15_str]
+           precision_str, avg7_str, top15_str, experiment_config]
     try:
         replace_today_and_append(SHEET_ID, SHEET_QUALITY_LOG, QUALITY_LOG_HEADER, today_str, [row])
         log_info(

@@ -379,7 +379,10 @@ def deduplicate_articles(df: pd.DataFrame) -> pd.DataFrame:
 #   (오래된 항목 정리는 feedback_archiver.py의 60일 보관 정책이 담당)
 # ─────────────────────────────────────────────
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
-MAX_EXTRA_EXAMPLES_PER_SIDE = 40  # good/bad 각각 최근 N개까지만 프롬프트에 포함
+# good/bad 각각 프롬프트에 넣을 예시 상한. 정밀 튜닝된 값이 아니라 보수적 기본값(40) —
+# 환경변수로 20/60 등으로 바꿔 A/B 테스트 가능. 그날 적용된 값은 선별품질로그의
+# "실험설정" 컬럼에 매일 기록되므로, 나중에 정확도 추이와 대조해 효과를 검증할 수 있다.
+MAX_EXTRA_EXAMPLES_PER_SIDE = int(os.getenv("FEWSHOT_EXAMPLES_CAP") or "40")  # 빈 문자열도 기본값 처리
 
 
 def _select_relevant_examples(entries: list, today_headlines: List[str], cap: int) -> List[tuple]:
