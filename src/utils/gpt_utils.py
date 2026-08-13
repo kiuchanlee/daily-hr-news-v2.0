@@ -752,6 +752,9 @@ def explain_final_decisions(df: pd.DataFrame, selected_col: str = "최종선택"
     out = df.copy()
     if reason_col not in out.columns:
         out[reason_col] = ""
+    # 시트에서 읽어온 빈 컬럼은 float64(all-NaN)라 문자열 대입 시 TypeError가 난다
+    # (summarize_selected_articles와 동일한 방어 — 2026-08-14 발송 실패 재발 방지)
+    out[reason_col] = out[reason_col].fillna("").astype(object)
     needs_mask = out[reason_col].astype(str).str.strip() == ""
     to_process = out.index[needs_mask].tolist()
     if not to_process:

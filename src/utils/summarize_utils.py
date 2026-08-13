@@ -102,6 +102,9 @@ def summarize_selected_articles(df, content_col="본문", selected_col="최종�
      → 시트에서 V를 추가/제거만 한 뒤 재실행해도 비용이 최소화됨)"""
     if summary_col not in df.columns:
         df[summary_col] = ""
+    # 시트에서 읽어온 빈 컬럼은 float64(all-NaN)일 수 있어, 문자열 대입 전에 object로 정규화
+    # (read_sheet_as_dataframe에서도 정규화하지만, 다른 경로로 들어온 df에도 안전하도록 이중 방어)
+    df[summary_col] = df[summary_col].fillna("").astype(object)
 
     targets = df[
         (df[selected_col] == "V")

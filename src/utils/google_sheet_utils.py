@@ -28,6 +28,15 @@ def read_sheet_as_dataframe(sheet_id, sheet_name, header_row=3):
     worksheet = sheet.worksheet(sheet_name)
     df = get_as_dataframe(worksheet, header=header_row - 1, evaluate_formulas=True)
     df = df.dropna(how="all")
+
+    # 값이 하나도 없는 컬럼은 gspread_dataframe이 all-NaN(float64 숫자형)으로 읽어온다.
+    # 그 상태에서 문자열을 넣으면(예: 비어있던 'GPT요약'에 요약문 대입) 최신 pandas가
+    # dtype 불일치로 TypeError를 내며 죽는다 — 2026-08-14 실제 발송 실패 원인.
+    # (step2가 컬럼 순서 고정을 위해 GPT요약/사용자제외사유를 빈 컬럼으로 미리 만들면서
+    #  드러난 문제. 이 파이프라인의 시트 컬럼은 전부 텍스트라 빈 컬럼은 ""로 정규화한다.)
+    for col in df.columns:
+        if df[col].isna().all():
+            df[col] = ""
     return df
 
 

@@ -5,6 +5,11 @@
 ## 2026-08-14
 
 ### 버그 수정
+- **발송 파이프라인 중단(TypeError) 긴급 수정**: 컬럼 순서 고정을 위해 `GPT요약`을 빈 컬럼으로
+  미리 만들면서, 시트에서 다시 읽을 때 그 컬럼이 all-NaN(float64 숫자형)으로 해석됨 →
+  요약 문자열 대입 시 pandas가 dtype 불일치로 예외. `read_sheet_as_dataframe`에서 전부 빈
+  컬럼을 빈 문자열로 정규화하고, `summarize_selected_articles`/`explain_final_decisions`에도
+  이중 방어 추가 (같은 실패가 `선정이유` 등에서도 재발 가능한 구조였음)
 - **테스트 모드가 운영 `제외후보` 탭을 덮어쓰던 문제**: `SHEET_RAW`만 테스트 탭으로 바꾸고
   `SHEET_EXCLUDED`는 운영 탭 그대로였음 → `제외후보_TEST`로 분리 (자동 생성)
 
