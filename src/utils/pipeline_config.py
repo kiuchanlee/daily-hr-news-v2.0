@@ -27,6 +27,14 @@ SHEET_HISTORY = os.getenv("SHEET_HISTORY", "발송이력")        # 매일 승�
 
 RAW_HEADER_ROW = 3  # 기존 시트 레이아웃과 동일 (헤더가 3행에 있음)
 
+# '제외후보' 탭 스키마 — Job1(step2)과 Job2(feedback_archiver)가 같은 탭에 서로 다른
+# 출처로 기록하므로 스키마를 여기 한 곳에서 공유한다.
+# '구분'은 맨 뒤 — 중간에 넣으면 시트에 이미 쌓인 과거 행이 헤더와 어긋난다.
+EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도", "구분"]
+EXCLUDED_KIND_COL = 7           # '구분' 컬럼 인덱스 (replace_only_where용)
+EXCLUDED_KIND_GPT = "GPT미추천"   # Job1: GPT가 애초에 추천 안 했거나 캡 초과로 빠진 것
+EXCLUDED_KIND_USER = "사용자제외"  # Job2: GPT는 추천했지만 사람이 승인 단계에서 뺀 것
+
 # 테스트 모드 (collect/send.yml의 test_mode 체크박스가 TEST_MODE=true를 주입):
 # - step0: KEYWORD_LIMIT과 함께 키워드 10개만 수집
 # - 전 단계: SHEET_RAW가 "API수집결과_TEST" 탭으로 오버라이드되어 운영 스테이징 무손상

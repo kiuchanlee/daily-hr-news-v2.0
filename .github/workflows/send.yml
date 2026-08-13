@@ -72,6 +72,8 @@ jobs:
         run: |
           echo "TEST_MODE=true" >> "$GITHUB_ENV"
           echo "SHEET_RAW=API수집결과_TEST" >> "$GITHUB_ENV"
+          # 발송 단계도 제외후보에 쓰므로(사용자 제외분 기록) 테스트 탭으로 분리
+          echo "SHEET_EXCLUDED=제외후보_TEST" >> "$GITHUB_ENV"
           echo "🧪 테스트 모드: API수집결과_TEST 탭 읽기, 첫 번째 수신자에게만 [TEST] 발송"
 
       - name: Run 발송 파이프라인 (step3)

@@ -16,11 +16,12 @@ from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst
 
 HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도", "우선순위"]
 SHEET_QUALITY_LOG = "선별품질로그"
-# 참고(2026-08-13): SHEET_RAW("API수집결과")에는 애초에 GPT추천 통과분만 업로드되는 구조라
-# (hra_news_step2.py의 selected_mask 필터), "전체후보"≡"GPT추천수"이고 "사용자추가"는 항상 0,
-# "유지"≡"최종승인수"가 된다. 과거에 쌓인 행과의 호환을 위해 기존 컬럼은 유지하되,
-# 실제 판단 지표는 새로 추가한 "정확도(승인/추천)" — 최종승인수÷GPT추천수(정밀도) — 를 쓴다.
-QUALITY_LOG_HEADER = ["날짜", "전체후보", "GPT추천수", "최종승인수", "유지(GPT동의)", "사용자추가(GPT누락)", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율", "실험설정"]
+# 2026-08-14 컬럼 정리: SHEET_RAW("API수집결과")에 GPT추천 통과분만 올라오는 구조라
+# "전체후보"≡"GPT추천수", "유지"≡"최종승인수", "사용자추가"≡0 으로 항상 중복/무의미했던
+# 3개 컬럼을 제거했다. 핵심 지표는 "정확도(승인/추천)" = 최종승인수÷GPT추천수(정밀도).
+# ⚠️ 컬럼을 다시 바꿀 때: 아래 조회는 인덱스가 아니라 헤더 이름으로 찾으므로 순서 변경에
+#    안전하지만, 시트에 이미 쌓인 과거 행은 옛 순서 그대로라 헤더만 바꾸면 어긋나 보인다.
+QUALITY_LOG_HEADER = ["날짜", "GPT추천수", "최종승인수", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율", "실험설정"]
 
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 RETENTION_DAYS = 60
@@ -64,6 +65,46 @@ def _dedup_keep_latest(entries: list) -> list:
     for e in ordered:
         latest_by_headline[e.get("headline", "")] = e  # 뒤에서 덮어써서 최신 것만 남음
     return list(latest_by_headline.values())
+
+
+# 웹앱 제외사유 카드(Trigger.gs의 EXCLUDE_REASON_CARDS_)를 퓨샷 학습용 설명으로 확장하는 표.
+# 카드만 저장하면 "[기업 범위 밖]"처럼 너무 짧아 GPT가 무슨 기준인지 배우기 어렵다 —
+# 선별 프롬프트의 제외 규칙과 같은 표현으로 풀어써서 학습 신호를 명확하게 만든다.
+# ⚠️ Trigger.gs의 카드 문구를 바꾸면 여기 키도 같이 바꿔야 매칭된다.
+EXCLUDE_CARD_EXPLANATIONS = {
+    "HR이 핵심 아님": "기사의 핵심 주제가 인사·조직·노사·채용·보상이 아님 (HR 관련 내용은 곁가지로만 언급됨)",
+    "중복/기발송": "최근 발송한 기사와 같은 사건이라 중복",
+    "기업 범위 밖": "재계 10대 그룹·금융권이 아닌 중소·중견기업이거나 지자체·공공기관 사안이라 대상 범위 밖",
+    "칼럼·광고·행사성": "사실 보도가 아닌 칼럼·기고·사설이거나 광고성·행사/공모전 안내",
+    "기타": "기타 사유",
+}
+
+
+def _expand_user_exclude_reason(user_reason: str) -> str:
+    """웹앱이 저장한 "[카드명] 세부내용"을 퓨샷 학습용 설명으로 확장.
+    예) "[기업 범위 밖] 지방 중소기업 사례"
+      → "재계 10대 그룹·금융권이 아닌 ... 대상 범위 밖 (지방 중소기업 사례)"
+    카드 없이 자유 텍스트만 있으면 그대로 사용."""
+    s = str(user_reason or "").strip()
+    if not s:
+        return ""
+    for card, explanation in EXCLUDE_CARD_EXPLANATIONS.items():
+        prefix = f"[{card}]"
+        if s.startswith(prefix):
+            detail = s[len(prefix):].strip()
+            return f"{explanation} ({detail})" if detail else explanation
+    return s
+
+
+def _strip_novelty_warning(reason: str) -> str:
+    """선정이유 앞에 붙은 "⚠️ 최근 유사기사 발송됨 — " 경고를 떼어낸다.
+    이 문구는 선정 근거가 아니라 시스템의 검증 결과 주석이라, good 예시에 그대로 남으면
+    GPT가 "최근 발송분과 비슷한 기사 = 좋은 예시"로 정반대 학습을 하게 된다
+    (2026-08-14 사용자 지적). 사람이 경고를 보고도 승인했다는 사실 자체는 최종선택=V로
+    이미 표현되므로, 예시 문구에서는 실제 A~E 근거만 남긴다."""
+    s = str(reason or "").strip()
+    prefix = "⚠️ 최근 유사기사 발송됨 — "
+    return s[len(prefix):].strip() if s.startswith(prefix) else s
 
 
 def _norm_headline(h: str) -> str:
@@ -160,7 +201,8 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         is_selected = str(row.get(selected_col, "")).strip() == "V"
 
         if is_selected:
-            reason = gpt_reason or "사용자 승인(GPT 미추천분을 직접 추가)"
+            # 경고 접두어는 선정 근거가 아니라 시스템 주석이라 good 예시에서는 떼어낸다
+            reason = _strip_novelty_warning(gpt_reason) or "사용자 승인(GPT 미추천분을 직접 추가)"
             good_new.append({"headline": headline, "reason": reason, "date": today_str})
             continue
 
@@ -179,7 +221,11 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
         if gpt_reason.startswith("⚠️ 최근 유사기사 발송됨") or user_reason.startswith("[중복/기발송]"):
             continue
 
-        reason = user_reason or gpt_reason or "사용자 제외(GPT 추천분을 승인 단계에서 제외)"
+        # 사용자가 카드로 고른 사유는 "[기업 범위 밖]"처럼 짧아서 그대로 두면 학습 신호가
+        # 약하다 → 선별 프롬프트와 같은 표현으로 풀어쓰고, 세부 입력이 있으면 괄호로 덧붙임
+        reason = (_expand_user_exclude_reason(user_reason)
+                  or _strip_novelty_warning(gpt_reason)
+                  or "사용자 제외(GPT 추천분을 승인 단계에서 제외)")
         entry = {"headline": headline, "reason": reason, "date": today_str}
         if user_reason:
             entry["user_provided"] = True  # 사람이 직접 사유를 입력한 예시임을 표시 (신뢰도 높은 신호)
@@ -244,8 +290,20 @@ def _recent_precision_average(today, today_precision, days=7):
     precisions = [today_precision] if today_precision is not None else []
     try:
         values = get_all_values(SHEET_ID, SHEET_QUALITY_LOG)
-        for row in values[1:]:  # 0행은 헤더
-            if len(row) < 4:
+        if not values:
+            raise ValueError("빈 시트")
+        # 컬럼 위치를 헤더 이름으로 찾는다 — 인덱스 하드코딩이면 컬럼을 추가/삭제할 때마다
+        # 조용히 엉뚱한 값을 읽게 된다 (2026-08-14 컬럼 정리로 실제로 인덱스가 밀렸음)
+        header = [str(h).strip() for h in values[0]]
+        try:
+            gpt_i = header.index("GPT추천수")
+            final_i = header.index("최종승인수")
+        except ValueError:
+            log_info("ℹ️ 선별품질로그 헤더에서 GPT추천수/최종승인수를 못 찾음 → 오늘 값만으로 계산")
+            raise ValueError("헤더 불일치")
+
+        for row in values[1:]:
+            if len(row) <= max(gpt_i, final_i):
                 continue
             try:
                 d = datetime.strptime(str(row[0]).strip()[:10], "%Y-%m-%d")
@@ -254,8 +312,8 @@ def _recent_precision_average(today, today_precision, days=7):
             if d < cutoff or d.date() == today.date():  # 오늘 행은 위에서 이미 포함(중복 방지)
                 continue
             try:
-                gpt_count = int(str(row[2]).strip())
-                final_count = int(str(row[3]).strip())
+                gpt_count = int(str(row[gpt_i]).strip())
+                final_count = int(str(row[final_i]).strip())
             except Exception:
                 continue
             if gpt_count > 0:
@@ -266,6 +324,50 @@ def _recent_precision_average(today, today_precision, days=7):
     if not precisions:
         return None
     return sum(precisions) / len(precisions)
+
+
+def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤드라인",
+                             source_col="매체명", url_col="URL", reason_col="선정이유",
+                             gpt_col="GPT추천", user_reason_col="사용자제외사유"):
+    """GPT는 추천했지만 사람이 승인 단계에서 제외한 기사를 '제외후보' 탭에 기사 단위로 남긴다.
+
+    왜 필요한가: Job1이 쓰는 제외후보에는 "GPT가 애초에 추천 안 한 것"만 들어가고, 사람이
+    웹앱에서 뺀 것은 그 이후(Job2)에 결정되어 어디에도 기사 단위 영구 기록이 없었다
+    (2026-08-14 사용자 지적). API수집결과는 다음날 덮어써지고 퓨샷 JSON은 60일 롤링이라,
+    "내가 왜 뺐는지"를 나중에 되짚을 원본이 사라지는 구조였다."""
+    from utils.pipeline_config import (SHEET_EXCLUDED, EXCLUDED_HEADER,
+                                        EXCLUDED_KIND_COL, EXCLUDED_KIND_USER)
+
+    today_str = now_kst().strftime("%Y-%m-%d")
+    gpt_v = df[gpt_col].astype(str).str.strip() == "V" if gpt_col in df.columns else True
+    final_v = df[selected_col].astype(str).str.strip() == "V"
+    excluded = df[gpt_v & ~final_v] if gpt_col in df.columns else df[~final_v]
+    if excluded.empty:
+        log_info("제외후보에 추가할 사용자 제외분이 없습니다.")
+        return
+
+    rows = []
+    for _, row in excluded.iterrows():
+        user_reason = str(row.get(user_reason_col, "") or "").strip()
+        rows.append([
+            today_str,
+            str(row.get(headline_col, "")),
+            str(row.get(source_col, "")),
+            str(row.get(url_col, "")),
+            # 사용자가 카드/세부로 남긴 사유가 있으면 그걸 우선 기록 (없으면 GPT 선정이유)
+            user_reason or str(row.get(reason_col, "") or ""),
+            str(row.get(gpt_col, "") or "") if gpt_col in df.columns else "",
+            str(row.get("확신도", "") or ""),
+            EXCLUDED_KIND_USER,
+        ])
+
+    try:
+        # 오늘 행 중 '사용자제외'분만 교체 — Job1이 쓴 'GPT미추천' 행은 건드리지 않는다
+        replace_today_and_append(SHEET_ID, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, rows,
+                                  replace_only_where=(EXCLUDED_KIND_COL, EXCLUDED_KIND_USER))
+        log_info(f"🗂️ 제외후보에 사용자 제외분 {len(rows)}건 기록 ({today_str})")
+    except Exception as e:
+        log_error(f"⚠️ 사용자 제외분 기록 실패 (무시하고 계속): {e}")
 
 
 def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
@@ -286,11 +388,8 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     gpt_v = df[gpt_col].astype(str).str.strip() == "V"
     final_v = df[selected_col].astype(str).str.strip() == "V"
 
-    total = len(df)
     gpt_count = int(gpt_v.sum())
     final_count = int(final_v.sum())
-    kept = int((gpt_v & final_v).sum())              # GPT 추천을 사람이 그대로 승인
-    added = int((~gpt_v & final_v).sum())             # 사람이 추가 (GPT가 놓친 것)
     removed = int((gpt_v & ~final_v).sum())           # 사람이 제외 (GPT가 과다 추천한 것)
 
     precision = (final_count / gpt_count) if gpt_count > 0 else None
@@ -316,12 +415,12 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
         f";예시선택=유사도"
     )
 
-    row = [today_str, str(total), str(gpt_count), str(final_count), str(kept), str(added), str(removed),
+    row = [today_str, str(gpt_count), str(final_count), str(removed),
            precision_str, avg7_str, top15_str, experiment_config]
     try:
         replace_today_and_append(SHEET_ID, SHEET_QUALITY_LOG, QUALITY_LOG_HEADER, today_str, [row])
         log_info(
-            f"📊 선별품질로그 기록: 전체 {total} / GPT추천 {gpt_count} / 최종승인 {final_count} "
+            f"📊 선별품질로그 기록: GPT추천 {gpt_count} / 최종승인 {final_count} "
             f"/ 사용자제외 {removed} / 정확도 {precision_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'} "
             f"/ TOP15일치율 {top15_str or 'n/a'}"
         )

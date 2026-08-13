@@ -14,9 +14,9 @@ from tqdm import tqdm
 from utils.logger import log_info, log_error
 from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
-from utils.pipeline_config import SHEET_RAW, SHEET_EXCLUDED, now_kst
+from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst,
+                                    EXCLUDED_HEADER, EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT)
 
-EXCLUDED_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", "GPT추천여부", "확신도"]
 KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수"]
 
 
@@ -106,10 +106,13 @@ def main():
                 excl_rows = [
                     [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
                      str(r.get("URL", "")), str(r.get("선정이유", "") or ""),
-                     str(r.get("GPT추천", "") or ""), str(r.get("확신도", "") or "")]
+                     str(r.get("GPT추천", "") or ""), str(r.get("확신도", "") or ""),
+                     EXCLUDED_KIND_GPT]
                     for _, r in excluded_df.iterrows()
                 ]
-                replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows)
+                # 오늘 행 중 'GPT미추천'분만 교체 — Job2가 기록한 '사용자제외' 행은 보존
+                replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows,
+                                          replace_only_where=(EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT))
                 log_info(f"🗂️ 제외후보 {len(excl_rows)}건 로그 완료 ({SHEET_EXCLUDED} 탭)")
         except Exception as e:
             log_error(f"⚠️ 제외후보 로그 실패 (무시하고 계속): {e}")
