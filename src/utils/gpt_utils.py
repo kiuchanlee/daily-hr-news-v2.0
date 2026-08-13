@@ -586,70 +586,178 @@ def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
     return result
 
 
-def _dedup_selected(df_selected: pd.DataFrame) -> set:
-    """
-    선별된 기사들에서 배치 경계를 넘는 같은 사건 중복을 GPT로 한 번 더 정리.
-    카카오 파업 6건처럼 여러 배치에 흩어져 살아남은 중복을 제거.
-    반환: 최종 유지할 원본 인덱스 set (실패 시 전체 유지)
-    """
-    if len(df_selected) <= 1:
-        return set(df_selected.index)
+# 의심 쌍 추출 임계값. 기존 1단계 TF-IDF(0.5)가 놓친 근접 중복까지 후보로 올리기 위해
+# 더 낮게 잡는다 — 여기서 넓게 건지고 실제 판정은 GPT가 쌍 단위로 하므로 과잉 제거 위험이 낮다.
+# 실측(같은 사건 3건 + 무관 2건): 같은 사건 0.26~0.44 vs 무관 0.009 — 25배 이상 벌어져 0.25면 안전.
+PAIR_SUSPECT_THRESHOLD = 0.25
+MAX_SUSPECT_PAIRS = 60  # 한 번의 판정 호출에 넣을 쌍 상한 (유사도 높은 순)
 
-    pos_to_idx = list(df_selected.index)
+
+def _find_suspect_pairs(df_selected: pd.DataFrame) -> list:
+    """헤드라인+요약을 합친 텍스트로 TF-IDF 유사도를 재서 '같은 사건 의심 쌍'을 추출.
+    반환: [(위치i, 위치j, 유사도), ...] 유사도 내림차순. 실패 시 빈 리스트."""
+    texts = []
+    for _, row in df_selected.iterrows():
+        # 헤드라인만 보면 표현이 다른 같은 사건을 놓치므로 요약까지 합쳐서 비교
+        combined = f"{row.get('헤드라인', '')} {str(row.get('네이버요약', ''))[:200]}"
+        texts.append(re.sub(r"[\s\W]+", "", combined))
+
+    try:
+        # use_idf=False: 후보가 수십 건 규모라 IDF 가중치가 오히려 "같은 사건"의 공통 단어
+        # (카카오·파업 등)를 흔하다는 이유로 깎아내려 유사도를 떨어뜨린다.
+        # 실측: 같은 사건 3건이 idf=True에서 0.15~0.29 → False에서 0.26~0.44로 분리가 명확해짐.
+        vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), use_idf=False)
+        matrix = vectorizer.fit_transform(texts)
+        sim = (matrix @ matrix.T).toarray()
+    except Exception as e:
+        log_error(f"⚠️ 의심 쌍 추출 실패({e}) → 중복 재검증 생략")
+        return []
+
+    pairs = []
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            if sim[i][j] >= PAIR_SUSPECT_THRESHOLD:
+                pairs.append((i, j, float(sim[i][j])))
+    pairs.sort(key=lambda p: p[2], reverse=True)
+    if len(pairs) > MAX_SUSPECT_PAIRS:
+        # 상한을 넘으면 유사도 높은 순으로 자른다 — 조용히 누락되지 않게 로그로 남김
+        log_info(f"  ℹ️ 의심 쌍 {len(pairs)}건 중 유사도 상위 {MAX_SUSPECT_PAIRS}건만 판정 "
+                 f"(나머지는 이번 회차 검증 대상에서 제외)")
+        pairs = pairs[:MAX_SUSPECT_PAIRS]
+    return pairs
+
+
+def _judge_duplicate_pairs(df_selected: pd.DataFrame, pairs: list) -> set:
+    """의심 쌍만 GPT에게 '같은 사건인가'를 쌍 단위로 물어본다.
+    반환: 같은 사건으로 판정된 (위치i, 위치j) 쌍 set. 실패 시 빈 set(= 아무것도 제거 안 함).
+
+    쌍 단위로 묻는 이유: 리스트 전체를 주고 "중복 그룹을 다 찾아라"는 조합 문제라 LLM이
+    자주 놓쳤다(2026-08-14 사용자 지적 — 최종 29건에 중복 잔존). 쌍 단위 예/아니오는
+    훨씬 정확하고, 대상이 수십 쌍뿐이라 gpt-4o를 써도 비용이 미미하다."""
+    if not pairs:
+        return set()
+
     lines = []
-    for pos, (_, row) in enumerate(df_selected.iterrows()):
-        headline = str(row.get("헤드라인", ""))[:80]
-        summary  = str(row.get("네이버요약", ""))[:150]
-        media    = str(row.get("매체명", ""))
-        lines.append(f"{pos + 1}. [{media}] {headline} | {summary}")
+    for n, (i, j, _) in enumerate(pairs, 1):
+        a, b = df_selected.iloc[i], df_selected.iloc[j]
+        lines.append(
+            f"{n}.\n"
+            f"  A: {str(a.get('헤드라인',''))[:80]} | {str(a.get('네이버요약',''))[:120]}\n"
+            f"  B: {str(b.get('헤드라인',''))[:80]} | {str(b.get('네이버요약',''))[:120]}"
+        )
 
     user_prompt = (
-        "아래는 이미 선별된 기사들입니다. 이 중에서 '명백히 동일한 사건·동일한 발표'를 "
-        "다룬 중복 기사쌍을 찾으세요.\n"
-        "각 중복 그룹에서 대표 1건만 남기고, 나머지 중복분의 번호만 제거 대상으로 지정하세요.\n\n"
-        "[매우 중요한 원칙]\n"
-        "- 주제가 비슷하다고 묶지 마세요. 완전히 같은 사건일 때만 중복입니다.\n"
-        "  예: '카카오 파업' 기사 3건 = 중복 / '카카오 파업'과 'SK 조직개편' = 별개\n"
-        "- 같은 회사라도 다른 사안이면 별개입니다.\n"
-        "  예: '삼성 노조' vs '삼성 공장 투자' = 별개\n"
-        "- 조금이라도 다른 사건이면 제거하지 말고 모두 남기세요. 확실한 중복만 제거.\n\n"
+        "아래 각 쌍(A, B)이 '동일한 사건·동일한 발표'를 다룬 중복 기사인지 판정하세요.\n\n"
+        "[판정 기준]\n"
+        "- 같은 사건을 다른 매체가 보도한 것 → 중복(true)\n"
+        "- 같은 회사라도 사안이 다르면 → 별개(false)\n"
+        "  예: '삼성 노조 파업' vs '삼성 공장 투자' = 별개\n"
+        "- 같은 주제·업계 동향이지만 구체적 사건이 다르면 → 별개(false)\n"
+        "  예: 'A사 정년연장 도입' vs 'B사 정년연장 검토' = 별개\n"
+        "- 후속 보도라도 같은 발표를 반복 전달하면 → 중복(true)\n\n"
         + "\n".join(lines)
         + "\n\n"
-        '반드시 JSON만 출력. 제거할 중복분의 번호만 나열 (없으면 빈 배열):\n'
-        '{"remove": [제거할 중복 번호들]}\n'
-        '예: 4번이 2번과 중복, 7번이 5번과 중복이면 {"remove": [4, 7]}'
+        '반드시 JSON만 출력: {"results": [{"pair": 1, "same": true}, {"pair": 2, "same": false}, ...]}\n'
+        "모든 쌍에 대해 빠짐없이 판정하세요."
     )
 
     for attempt in range(2):
         try:
             response = _get_client().chat.completions.create(
-                model="gpt-4o-mini",
+                model=SELECTION_GPT_MODEL,
                 messages=[
-                    {"role": "system", "content": "당신은 뉴스 중복 제거 전문가입니다. 명백히 동일한 사건만 중복으로 판단하고, 대표는 종합일간지(조선·중앙·동아 등)를 우선 남깁니다. 애매하면 중복이 아닌 것으로 간주해 남깁니다."},
+                    {"role": "system", "content": "당신은 뉴스 중복 판정 전문가입니다. 두 기사가 같은 사건을 다루는지만 정확히 판정합니다."},
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0,
                 response_format={"type": "json_object"},
-                timeout=30,
+                timeout=60,
             )
             data = json.loads(response.choices[0].message.content.strip())
-            remove_pos = data.get("remove", [])
-            remove_idx = set()
-            for n in remove_pos:
-                if str(n).isdigit() and 0 <= int(n) - 1 < len(pos_to_idx):
-                    remove_idx.add(pos_to_idx[int(n) - 1])
-            # 안전장치: 절반 넘게 제거하려 하면 과잉으로 보고 무시
-            if len(remove_idx) > len(df_selected) // 2:
-                log_error(f"⚠️ 2차 중복정리 과잉({len(remove_idx)}건 제거 시도) → 전체 유지")
-                return set(df_selected.index)
-            keep_idx = set(df_selected.index) - remove_idx
-            return keep_idx if keep_idx else set(df_selected.index)
+            same_pairs = set()
+            for item in data.get("results", []):
+                n = item.get("pair")
+                if isinstance(n, int) and 1 <= n <= len(pairs) and item.get("same") is True:
+                    i, j, _ = pairs[n - 1]
+                    same_pairs.add((i, j))
+            return same_pairs
         except Exception as e:
             if attempt < 1:
                 time.sleep(2)
             else:
-                log_error(f"⚠️ 2차 중복 정리 실패: {e} → 선별 결과 전체 유지")
-    return set(df_selected.index)
+                log_error(f"⚠️ 중복 쌍 판정 실패: {e} → 중복 제거 없이 전체 유지")
+    return set()
+
+
+def _dedup_selected(df_selected: pd.DataFrame) -> set:
+    """선별된 기사들에서 배치 경계를 넘는 같은 사건 중복을 정리 (2026-08-14 재설계).
+
+    3단계로 나눠 각 단계가 잘하는 일만 시킨다:
+      1) 결정론적 후보 좁히기 — 헤드라인+요약 TF-IDF로 '의심 쌍'만 추출
+      2) GPT 쌍 단위 판정 — 리스트 전체 그룹핑(조합 문제) 대신 예/아니오
+      3) 결정론적 대표 선정 — 같은 사건이면 MEDIA_PRIORITY_MAP 점수가 높은 매체를 남김
+         (기존에는 프롬프트로 '종합일간지 우선'을 부탁만 해서 보장이 안 됐음)
+
+    반환: 최종 유지할 원본 인덱스 set (어느 단계가 실패해도 전체 유지 = 안전한 폴백)
+    """
+    if len(df_selected) <= 1:
+        return set(df_selected.index)
+
+    pairs = _find_suspect_pairs(df_selected)
+    if not pairs:
+        log_info("  🔁 중복 재검증: 의심 쌍 없음")
+        return set(df_selected.index)
+
+    log_info(f"  🔁 중복 재검증: 의심 쌍 {len(pairs)}건 판정 요청 ({SELECTION_GPT_MODEL})")
+    same_pairs = _judge_duplicate_pairs(df_selected, pairs)
+    if not same_pairs:
+        log_info("  🔁 중복 재검증: 같은 사건으로 판정된 쌍 없음")
+        return set(df_selected.index)
+
+    # 같은 사건 쌍들을 연결해 그룹으로 묶는다 (A=B, B=C면 A·B·C가 한 그룹)
+    parent = list(range(len(df_selected)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, j in same_pairs:
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[max(ri, rj)] = min(ri, rj)
+
+    groups = {}
+    for pos in range(len(df_selected)):
+        groups.setdefault(find(pos), []).append(pos)
+
+    pos_to_idx = list(df_selected.index)
+    remove_idx = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        # 대표 = 매체 우선순위 점수 최고 (동점이면 원래 순서가 앞선 것)
+        best = max(members, key=lambda p: (
+            MEDIA_PRIORITY_MAP.get(str(df_selected.iloc[p].get("매체명", "")), 0), -p
+        ))
+        kept_media = str(df_selected.iloc[best].get("매체명", ""))
+        kept_head = str(df_selected.iloc[best].get("헤드라인", ""))[:40]
+        for p in members:
+            if p != best:
+                remove_idx.add(pos_to_idx[p])
+                log_info(f"    ↳ 중복 제거: [{df_selected.iloc[p].get('매체명','')}] "
+                         f"{str(df_selected.iloc[p].get('헤드라인',''))[:40]} "
+                         f"(대표 유지: [{kept_media}] {kept_head})")
+
+    # 안전장치: 절반 넘게 제거하려 하면 과잉으로 보고 무시 (기존 정책 유지)
+    if len(remove_idx) > len(df_selected) // 2:
+        log_error(f"⚠️ 중복 재검증 과잉({len(remove_idx)}건 제거 시도) → 전체 유지")
+        return set(df_selected.index)
+
+    log_info(f"  🔁 중복 재검증 완료: {len(remove_idx)}건 제거 (매체 우선순위로 대표 선정)")
+    keep_idx = set(df_selected.index) - remove_idx
+    return keep_idx if keep_idx else set(df_selected.index)
 
 
 def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFrame:
