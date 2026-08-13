@@ -231,8 +231,16 @@ def update_fewshot_examples(df, selected_col="최종선택", headline_col="헤�
             entry["user_provided"] = True  # 사람이 직접 사유를 입력한 예시임을 표시 (신뢰도 높은 신호)
         bad_new.append(entry)
 
-    data["good"] = _prune_old(_dedup_keep_latest(data.get("good", []) + good_new), today)
-    data["bad"] = _prune_old(_dedup_keep_latest(data.get("bad", []) + bad_new), today)
+    # 같은 날 여러 번 발송해도 "그날 최종 상태"만 남기려면, 오늘자 기존 항목을 양쪽에서
+    # 먼저 비우고 이번 결과로 다시 채워야 한다. (시트 로그들이 replace_today_and_append로
+    # 오늘 행을 교체하는 것과 같은 원칙 — 퓨샷만 병합이라 어긋나 있었음)
+    # 안 그러면: 1차 발송에서 승인(good) → 체크 해제 후 2차 발송(bad) 했을 때 옛 good이
+    # 남아, _resolve_good_bad_conflicts가 그 good을 우선시해 최신 판단이 뒤집힌다.
+    def _drop_today(entries):
+        return [e for e in entries if str(e.get("date", "")).strip() != today_str]
+
+    data["good"] = _prune_old(_dedup_keep_latest(_drop_today(data.get("good", [])) + good_new), today)
+    data["bad"] = _prune_old(_dedup_keep_latest(_drop_today(data.get("bad", [])) + bad_new), today)
     data["good"], data["bad"] = _resolve_good_bad_conflicts(data["good"], data["bad"])
 
     os.makedirs(os.path.dirname(FEWSHOT_JSON_PATH), exist_ok=True)
@@ -342,10 +350,10 @@ def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤�
     gpt_v = df[gpt_col].astype(str).str.strip() == "V" if gpt_col in df.columns else True
     final_v = df[selected_col].astype(str).str.strip() == "V"
     excluded = df[gpt_v & ~final_v] if gpt_col in df.columns else df[~final_v]
-    if excluded.empty:
-        log_info("제외후보에 추가할 사용자 제외분이 없습니다.")
-        return
 
+    # 제외분이 0건이어도 early return 하지 않는다 — 같은 날 앞선 발송에서 제외했다가 다시
+    # 승인한 경우, 옛 '사용자제외' 행이 남아 최종 상태와 어긋나기 때문. 빈 목록으로 교체해
+    # 오늘자 기록을 비운다 (그날 마지막 발송 상태 = 최종본 원칙).
     rows = []
     for _, row in excluded.iterrows():
         user_reason = clean_cell(row.get(user_reason_col, ""))
@@ -365,7 +373,7 @@ def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤�
         # 오늘 행 중 '사용자제외'분만 교체 — Job1이 쓴 'GPT미추천' 행은 건드리지 않는다
         replace_today_and_append(SHEET_ID, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, rows,
                                   replace_only_where=(EXCLUDED_KIND_COL, EXCLUDED_KIND_USER))
-        log_info(f"🗂️ 제외후보에 사용자 제외분 {len(rows)}건 기록 ({today_str})")
+        log_info(f"🗂️ 제외후보에 사용자 제외분 {len(rows)}건 기록 ({today_str}, 오늘자는 최종본으로 교체)")
     except Exception as e:
         log_error(f"⚠️ 사용자 제외분 기록 실패 (무시하고 계속): {e}")
 

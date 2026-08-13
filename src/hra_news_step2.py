@@ -97,21 +97,22 @@ def main():
         # ── 3.5 제외후보 로그: GPT가 추천 안 했거나(또는 캡 초과로 제외된) 후보를 가볍게 기록 ──
         try:
             excluded_df = df[~selected_mask]
-            if not excluded_df.empty:
-                today_str = now_kst().strftime("%Y-%m-%d")
-                # GPT추천여부/확신도: 나중에 "GPT가 추천했지만 캡 초과로 잘린 것"과
-                # "애초에 추천 안 된 것"을 구분해 recall 분석할 수 있게 영구 기록
-                excl_rows = [
-                    [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
-                     str(r.get("URL", "")), clean_cell(r.get("선정이유", "")),
-                     clean_cell(r.get("GPT추천", "")), clean_cell(r.get("확신도", "")),
-                     EXCLUDED_KIND_GPT]
-                    for _, r in excluded_df.iterrows()
-                ]
-                # 오늘 행 중 'GPT미추천'분만 교체 — Job2가 기록한 '사용자제외' 행은 보존
-                replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows,
-                                          replace_only_where=(EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT))
-                log_info(f"🗂️ 제외후보 {len(excl_rows)}건 로그 완료 ({SHEET_EXCLUDED} 탭)")
+            today_str = now_kst().strftime("%Y-%m-%d")
+            # GPT추천여부/확신도: 나중에 "GPT가 추천했지만 캡 초과로 잘린 것"과
+            # "애초에 추천 안 된 것"을 구분해 recall 분석할 수 있게 영구 기록
+            excl_rows = [
+                [today_str, str(r.get("헤드라인", "")), str(r.get("매체명", "")),
+                 str(r.get("URL", "")), clean_cell(r.get("선정이유", "")),
+                 clean_cell(r.get("GPT추천", "")), clean_cell(r.get("확신도", "")),
+                 EXCLUDED_KIND_GPT]
+                for _, r in excluded_df.iterrows()
+            ]
+            # 오늘 행 중 'GPT미추천'분만 교체 — Job2가 기록한 '사용자제외' 행은 보존.
+            # 0건이어도 교체를 수행해야 같은 날 재수집 시 옛 행이 남지 않는다
+            # (그날 마지막 실행 = 최종본 원칙).
+            replace_today_and_append(sheet_id, SHEET_EXCLUDED, EXCLUDED_HEADER, today_str, excl_rows,
+                                      replace_only_where=(EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT))
+            log_info(f"🗂️ 제외후보 {len(excl_rows)}건 로그 완료 ({SHEET_EXCLUDED} 탭, 오늘자는 최종본으로 교체)")
         except Exception as e:
             log_error(f"⚠️ 제외후보 로그 실패 (무시하고 계속): {e}")
 
