@@ -23,7 +23,7 @@ from utils.pipeline_config import (
 )
 from utils.google_sheet_utils import (
     read_sheet_as_dataframe, write_sheet_from_dataframe,
-    read_market_values, sheet_has_date_entry,
+    read_market_values, sheet_has_date_entry, read_enabled_recipients,
 )
 from utils.summarize_utils import summarize_selected_articles, get_daily_summary_paragraph
 from utils.gpt_utils import explain_final_decisions
@@ -126,10 +126,12 @@ def main():
 
     # ── 6. 이메일 조립 + 발송 ──
     formatted_date, subject = get_formatted_date_for_tomorrow()
-    recipients = EMAIL_RECIPIENTS
+    # 수신자는 '수신자' 탭(웹앱에서 관리)을 우선하고, 없으면 EMAIL_RECIPIENTS로 폴백
+    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS)
     if TEST_MODE:
         subject = f"[TEST] {subject}"
-        recipients = EMAIL_RECIPIENTS.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
+        recipients = recipients.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
+    log_info(f"📧 수신자: {recipients}")
     html_body = build_email_body(formatted_date, news_items, market_groups, daily_summary_paragraph)
 
     smtp_cfg = build_smtp_config_from_env()

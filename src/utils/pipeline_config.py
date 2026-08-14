@@ -39,6 +39,12 @@ EXCLUDED_KIND_USER = "사용자제외"  # Job2: GPT는 추천했지만 사람이
 KEYWORD_PERF_SHEET = "키워드성과"
 KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수", "최종승인수"]
 
+# '수신자' 탭 — 승인 웹앱에서 수신자를 확인/추가/체크할 수 있게 하려고 시트로 옮긴 목록.
+# (EMAIL_RECIPIENTS는 GitHub Secret이라 웹앱에서 수정할 수 없어서 필요했음)
+# 이 탭이 없거나 체크된 사람이 없으면 기존 EMAIL_RECIPIENTS로 폴백한다.
+SHEET_RECIPIENTS = os.getenv("SHEET_RECIPIENTS", "수신자")
+RECIPIENTS_HEADER = ["이메일", "사용여부"]
+
 
 def clean_cell(v) -> str:
     """시트에서 읽은 셀 값을 안전하게 문자열로 변환 (앞뒤 공백 제거).

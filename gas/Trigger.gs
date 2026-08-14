@@ -32,6 +32,11 @@ const SHEET_RAW = 'API수집결과';
 const SHEET_HISTORY = '발송이력';
 const RAW_HEADER_ROW = 3;
 
+// 수신자 목록 탭 (A열=이메일, B열=사용여부 'V'면 발송 대상).
+// EMAIL_RECIPIENTS는 GitHub Secret이라 웹앱에서 못 바꾸므로, 승인 페이지에서 관리할 수 있게
+// 시트로 옮긴 것. Python(step3_send/notify_ready)이 이 탭을 우선 읽고, 없으면 Secret 폴백.
+const SHEET_RECIPIENTS = '수신자';
+
 // 사용자가 체크 해제한(=제외한) 기사에 대해 선택적으로 입력하는 사유. Python 쪽
 // feedback_archiver.py의 user_reason_col 기본값과 반드시 같은 문자열이어야 한다.
 // Sheet에 이 컬럼이 아직 없으면(구버전) 조용히 기능이 비활성화된다 — 헤더 행에
@@ -322,11 +327,65 @@ function parseExclReason_(saved) {
   return { card: '', detail: s };
 }
 
+/** '수신자' 탭을 읽어 [{email, enabled}] 배열로 반환. 탭이 없으면 빈 배열. */
+function readRecipients_() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECIPIENTS);
+  if (!sheet) return [];
+  const values = sheet.getDataRange().getValues();
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    const email = String(values[i][0] || '').trim();
+    if (!email || email.indexOf('@') < 0) continue;   // 헤더행/빈칸/잘못된 값 제외
+    out.push({ email: email, enabled: String(values[i][1] || '').trim().toUpperCase() === 'V' });
+  }
+  return out;
+}
+
+/** google.script.run으로 호출: 수신자 목록 저장.
+ *  최소 1명은 체크되어 있어야 저장된다 (아무도 안 받는 상태가 저장되는 사고 방지 — 사용자 선택). */
+function saveRecipientsAction(items) {
+  try {
+    const seen = {};
+    const rows = [];
+    (items || []).forEach(function (it) {
+      const email = String((it && it.email) || '').trim();
+      if (!email || email.indexOf('@') < 1 || email.indexOf('.') < 0) return;  // 형식 검증
+      if (seen[email.toLowerCase()]) return;                                    // 중복 제거
+      seen[email.toLowerCase()] = true;
+      rows.push([email, it.enabled ? 'V' : '']);
+    });
+
+    if (!rows.length) return { ok: false, error: '유효한 이메일이 하나도 없습니다.' };
+    const checked = rows.filter(function (r) { return r[1] === 'V'; }).length;
+    if (!checked) return { ok: false, error: '최소 1명은 체크되어야 합니다.' };
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sheet = ss.getSheetByName(SHEET_RECIPIENTS);
+    if (!sheet) sheet = ss.insertSheet(SHEET_RECIPIENTS);
+    sheet.clear();
+    sheet.getRange(1, 1, 1, 2).setValues([['이메일', '사용여부']]);
+    sheet.getRange(1, 1, 1, 2).setFontWeight('bold');
+    sheet.getRange(2, 1, rows.length, 2).setValues(rows);
+    return { ok: true, total: rows.length, checked: checked };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
 /** 모바일 승인 페이지 렌더링. */
 function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
   const todayLabel = todayLabelKor_();
+  const recipients = readRecipients_();
+  const recipCheckedCount = recipients.filter(function (r) { return r.enabled; }).length;
+  const recipRowsHtml = recipients.map(function (r) {
+    return '<div class="recipRow">'
+      + '<input type="checkbox" class="recipChk"' + (r.enabled ? ' checked' : '') + '>'
+      + '<span class="recipEmail">' + escapeHtml_(r.email) + '</span>'
+      + '<button type="button" class="recipDel" onclick="removeRecipient(this)">✕</button>'
+      + '</div>';
+  }).join('');
 
   const itemsHtml = rows.map(r => {
     const saved = parseExclReason_(r.userExcludeReason);
@@ -381,6 +440,25 @@ function doGet(e) {
         body { font-family: -apple-system, 'Malgun Gothic', sans-serif; padding:16px; background:#F5F7FA;
                font-size:16px; }
         h1 { font-size:21px; color:#0A1F44; margin-bottom:4px; }
+        .titleRow { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; }
+        .recipBtn { border:1px solid #2F5597; background:#fff; color:#2F5597; font-size:12px;
+                    font-weight:bold; padding:6px 10px; border-radius:6px; white-space:nowrap;
+                    flex-shrink:0; margin-top:2px; }
+        .recipPanel { background:#fff; border:1px solid #DCE1EC; border-radius:8px;
+                      padding:12px 14px; margin:8px 0 14px; }
+        .recipTitle { font-size:14px; font-weight:bold; color:#0A1F44; margin-bottom:8px; }
+        .recipHint { font-size:12px; font-weight:normal; color:#9AA3B5; }
+        .recipRow { display:flex; align-items:center; gap:8px; padding:5px 0; font-size:14px; }
+        .recipRow input[type=checkbox] { width:20px; height:20px; flex-shrink:0; }
+        .recipEmail { flex:1; min-width:0; word-break:break-all; color:#0A1F44; }
+        .recipDel { border:none; background:none; color:#B3261E; font-size:15px; padding:0 4px; flex-shrink:0; }
+        .recipAdd { display:flex; gap:6px; margin-top:8px; }
+        .recipAdd input { flex:1; min-width:0; font-size:14px; padding:7px 9px;
+                          border:1px solid #C7CEDB; border-radius:6px; }
+        .recipSave { width:100%; margin-top:10px; padding:10px; font-size:14px; font-weight:bold;
+                     color:#fff; background:#2F5597; border:none; border-radius:6px; }
+        .recipSave:disabled { opacity:0.5; }
+        .recipStatus { font-size:13px; color:#4B5768; text-align:center; margin-top:6px; word-break:break-word; }
         .statusBox { background:#fff; border:1px solid #DCE1EC; border-radius:8px; padding:12px 14px;
                      margin-bottom:14px; font-size:15px; color:#4B5768; }
         .statusRow { display:flex; justify-content:space-between; align-items:center; padding:4px 0; gap:8px; }
@@ -438,7 +516,22 @@ function doGet(e) {
       </style>
     </head>
     <body>
-      <h1>오늘의 HR 뉴스 후보 (${rows.length}건)</h1>
+      <div class="titleRow">
+        <h1>오늘의 HR 뉴스 후보 (${rows.length}건)</h1>
+        <button type="button" id="recipBtn" class="recipBtn" onclick="toggleRecipients()">✉️ 수신자 ${recipCheckedCount}명</button>
+      </div>
+
+      <div class="recipPanel" id="recipPanel" style="display:none;">
+        <div class="recipTitle">수신자 관리 <span class="recipHint">(체크된 사람에게만 발송)</span></div>
+        <div id="recipList">${recipRowsHtml}</div>
+        <div class="recipAdd">
+          <input type="email" id="recipInput" placeholder="추가할 이메일 입력" autocapitalize="off" autocorrect="off">
+          <button type="button" class="inlineBtn" onclick="addRecipient()">추가</button>
+        </div>
+        <button type="button" id="recipSaveBtn" class="recipSave" onclick="saveRecipients()">수신자 저장</button>
+        <div id="recipStatus" class="recipStatus"></div>
+      </div>
+
       <p style="font-size:15px;color:#9AA3B5; margin:0 0 6px;">${todayLabel}</p>
       <p style="font-size:15px;color:#7488A6; margin-top:0;">체크된 항목이 이메일로 발송됩니다. 필요시 체크박스를 수정하세요.</p>
 
@@ -478,6 +571,70 @@ function doGet(e) {
       <script>
         let lastCollectStatus = null;
         let lastSendStatus = null;
+
+        // ── 수신자 관리 ──
+        // (이 스크립트는 GAS 템플릿 리터럴 안에 들어가므로 백틱을 쓰면 안 됨 — 문자열 이어붙이기만 사용)
+        function toggleRecipients() {
+          const p = document.getElementById('recipPanel');
+          p.style.display = (p.style.display === 'none') ? 'block' : 'none';
+        }
+        function removeRecipient(btn) {
+          btn.closest('.recipRow').remove();
+        }
+        function addRecipient() {
+          const input = document.getElementById('recipInput');
+          const email = input.value.trim();
+          if (!email || email.indexOf('@') < 1 || email.indexOf('.') < 0) {
+            document.getElementById('recipStatus').innerText = '올바른 이메일 형식이 아닙니다.';
+            return;
+          }
+          const exists = Array.from(document.querySelectorAll('.recipEmail'))
+            .some(function (el) { return el.innerText.trim().toLowerCase() === email.toLowerCase(); });
+          if (exists) {
+            document.getElementById('recipStatus').innerText = '이미 목록에 있는 이메일입니다.';
+            return;
+          }
+          const row = document.createElement('div');
+          row.className = 'recipRow';
+          row.innerHTML = '<input type="checkbox" class="recipChk" checked>'
+            + '<span class="recipEmail"></span>'
+            + '<button type="button" class="recipDel" onclick="removeRecipient(this)">✕</button>';
+          row.querySelector('.recipEmail').innerText = email;   // innerText로 넣어 HTML 주입 방지
+          document.getElementById('recipList').appendChild(row);
+          input.value = '';
+          document.getElementById('recipStatus').innerText = '추가됨 — "수신자 저장"을 눌러야 반영됩니다.';
+        }
+        function saveRecipients() {
+          const items = Array.from(document.querySelectorAll('.recipRow')).map(function (row) {
+            return {
+              email: row.querySelector('.recipEmail').innerText.trim(),
+              enabled: row.querySelector('.recipChk').checked
+            };
+          });
+          if (!items.some(function (it) { return it.enabled; })) {
+            document.getElementById('recipStatus').innerText = '❌ 최소 1명은 체크되어야 합니다.';
+            return;
+          }
+          const btn = document.getElementById('recipSaveBtn');
+          btn.disabled = true;
+          document.getElementById('recipStatus').innerText = '저장 중...';
+          google.script.run
+            .withSuccessHandler(function (res) {
+              btn.disabled = false;
+              if (res.ok) {
+                document.getElementById('recipStatus').innerText =
+                  '✅ 저장 완료 — 전체 ' + res.total + '명 중 ' + res.checked + '명 수신';
+                document.getElementById('recipBtn').innerText = '✉️ 수신자 ' + res.checked + '명';
+              } else {
+                document.getElementById('recipStatus').innerText = '❌ ' + res.error;
+              }
+            })
+            .withFailureHandler(function (err) {
+              btn.disabled = false;
+              document.getElementById('recipStatus').innerText = '❌ 오류: ' + err.message;
+            })
+            .saveRecipientsAction(items);
+        }
 
         function updateSelectCount() {
           const total = document.querySelectorAll('input[name=sel]').length;

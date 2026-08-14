@@ -11,7 +11,8 @@ from datetime import datetime
 from utils.logger import log_info, log_error
 from utils.pipeline_config import EMAIL_RECIPIENTS, SHEET_ID, SHEET_RAW, now_kst, clean_cell
 from utils.email_utils import send_html_email
-from utils.google_sheet_utils import read_sheet_as_dataframe
+from utils.google_sheet_utils import (read_sheet_as_dataframe, read_enabled_recipients,
+                                       seed_recipients_if_missing)
 from hra_news_step3_send import build_smtp_config_from_env
 
 
@@ -105,10 +106,12 @@ def main():
 
     html = build_notification_html(candidates, approval_url)
     subject = f"[HR뉴스봇] 오늘의 후보 {candidate_count}건 준비완료 — 확인해주세요"
-    recipients = EMAIL_RECIPIENTS
+    # 첫 실행이라 '수신자' 탭이 없으면 현재 Secret 값으로 만들어 둔다 (웹앱에서 바로 편집 가능)
+    seed_recipients_if_missing(SHEET_ID, EMAIL_RECIPIENTS)
+    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS)
     if os.getenv("TEST_MODE", "").lower() == "true":
         subject = f"[TEST] {subject}"
-        recipients = EMAIL_RECIPIENTS.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
+        recipients = recipients.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만
     try:
         send_html_email(smtp_cfg, recipients, subject, html)
         log_info("✅ 준비완료 알림 메일 발송")

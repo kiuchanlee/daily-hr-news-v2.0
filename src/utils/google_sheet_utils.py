@@ -123,6 +123,62 @@ def read_market_values(sheet_id, sheet_name):
     return get_all_values(sheet_id, sheet_name)
 
 
+def read_enabled_recipients(sheet_id, fallback: str = "") -> str:
+    """'수신자' 탭에서 사용여부=V인 이메일만 골라 쉼표 문자열로 반환.
+
+    승인 웹앱에서 수신자를 체크/추가할 수 있게 하려고 시트를 원본으로 삼는다.
+    탭이 없거나 체크된 사람이 하나도 없으면 fallback(EMAIL_RECIPIENTS Secret)을 그대로 쓴다
+    — 시트 문제로 아무에게도 안 가는 사고를 막기 위한 안전장치.
+    (웹앱은 '최소 1명 체크'를 강제하므로 정상 사용 중에는 이 폴백이 발동하지 않는다)"""
+    from utils.pipeline_config import SHEET_RECIPIENTS
+    try:
+        values = get_all_values(sheet_id, SHEET_RECIPIENTS)
+    except Exception:
+        return fallback  # 탭 없음 = 아직 웹앱에서 설정 안 함 → Secret 사용
+
+    emails = []
+    for row in values:
+        if not row:
+            continue
+        email = str(row[0]).strip()
+        if not email or "@" not in email:   # 헤더('이메일')와 빈/잘못된 값 제외
+            continue
+        if len(row) > 1 and str(row[1]).strip().upper() == "V":
+            emails.append(email)
+
+    if not emails:
+        log_error(f"⚠️ '{SHEET_RECIPIENTS}' 탭에 체크된 수신자가 없어 기존 설정값으로 발송합니다.")
+        return fallback
+    return ", ".join(emails)
+
+
+def seed_recipients_if_missing(sheet_id, default_recipients: str):
+    """'수신자' 탭이 아직 없으면 EMAIL_RECIPIENTS 값으로 만들어 둔다 (전원 체크 상태).
+    이렇게 해두면 사용자가 웹앱을 처음 열었을 때 빈 목록이 아니라 현재 수신자가 보이고,
+    거기서 바로 체크를 해제하거나 추가할 수 있다. 실패해도 발송에는 영향 없음."""
+    from utils.pipeline_config import SHEET_RECIPIENTS, RECIPIENTS_HEADER
+    try:
+        gc.open_by_key(sheet_id).worksheet(SHEET_RECIPIENTS)
+        return  # 이미 있으면 사용자가 편집한 상태이므로 절대 덮어쓰지 않는다
+    except gspread.exceptions.WorksheetNotFound:
+        pass
+    except Exception:
+        return
+
+    emails = [e.strip() for e in str(default_recipients or "").split(",") if "@" in e]
+    if not emails:
+        return
+    try:
+        ws = get_or_create_worksheet(sheet_id, SHEET_RECIPIENTS, rows=50, cols=4)
+        grid = [RECIPIENTS_HEADER] + [[e, "V"] for e in emails]
+        ws.update("A1", grid, value_input_option="USER_ENTERED")
+        apply_table_borders(ws, header_row=1, n_data_rows=len(emails), n_cols=2)
+        log_error(f"ℹ️ '{SHEET_RECIPIENTS}' 탭을 생성했습니다 ({len(emails)}명, 전원 수신). "
+                  f"이후에는 승인 웹앱에서 관리하세요.")
+    except Exception as e:
+        log_error(f"⚠️ '{SHEET_RECIPIENTS}' 탭 생성 실패 (발송에는 영향 없음): {e}")
+
+
 def get_or_create_worksheet(sheet_id, sheet_name, rows=200, cols=20):
     """시트가 없으면 새로 만들어서 반환 (발송이력 아카이브 탭용)."""
     sheet = gc.open_by_key(sheet_id)
