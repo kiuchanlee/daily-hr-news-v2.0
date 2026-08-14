@@ -123,19 +123,25 @@ def read_market_values(sheet_id, sheet_name):
     return get_all_values(sheet_id, sheet_name)
 
 
-def read_enabled_recipients(sheet_id, fallback: str = "") -> str:
-    """'수신자' 탭에서 사용여부=V인 이메일만 골라 쉼표 문자열로 반환.
+def read_enabled_recipients(sheet_id, fallback: str = "", kind: str = "newsletter") -> str:
+    """'수신자' 탭에서 해당 메일 종류에 체크된 이메일만 골라 쉼표 문자열로 반환.
 
-    승인 웹앱에서 수신자를 체크/추가할 수 있게 하려고 시트를 원본으로 삼는다.
+    kind: "notify"(후보 준비완료 알림 — 승인 담당자) / "newsletter"(최종 뉴스레터 — 구독자)
+    두 메일은 받아야 할 사람이 달라서 컬럼(B=알림메일, C=뉴스레터)을 분리해 관리한다.
+
+    구버전 2컬럼 시트("이메일","사용여부")는 V인 사람을 양쪽 다 수신으로 간주 — 웹앱에서
+    한 번 저장하면 3컬럼 형식으로 전환된다.
+
     탭이 없거나 체크된 사람이 하나도 없으면 fallback(EMAIL_RECIPIENTS Secret)을 그대로 쓴다
     — 시트 문제로 아무에게도 안 가는 사고를 막기 위한 안전장치.
-    (웹앱은 '최소 1명 체크'를 강제하므로 정상 사용 중에는 이 폴백이 발동하지 않는다)"""
-    from utils.pipeline_config import SHEET_RECIPIENTS
+    (웹앱은 종류별 '최소 1명 체크'를 강제하므로 정상 사용 중에는 이 폴백이 발동하지 않는다)"""
+    from utils.pipeline_config import SHEET_RECIPIENTS, RECIPIENT_KIND_NOTIFY
     try:
         values = get_all_values(sheet_id, SHEET_RECIPIENTS)
     except Exception:
         return fallback  # 탭 없음 = 아직 웹앱에서 설정 안 함 → Secret 사용
 
+    col = 1 if kind == RECIPIENT_KIND_NOTIFY else 2
     emails = []
     for row in values:
         if not row:
@@ -143,11 +149,16 @@ def read_enabled_recipients(sheet_id, fallback: str = "") -> str:
         email = str(row[0]).strip()
         if not email or "@" not in email:   # 헤더('이메일')와 빈/잘못된 값 제외
             continue
-        if len(row) > 1 and str(row[1]).strip().upper() == "V":
+        if len(row) <= 2:
+            # 구버전(이메일/사용여부): V면 알림·뉴스레터 양쪽 수신으로 간주
+            enabled = len(row) > 1 and str(row[1]).strip().upper() == "V"
+        else:
+            enabled = str(row[col]).strip().upper() == "V"
+        if enabled:
             emails.append(email)
 
     if not emails:
-        log_error(f"⚠️ '{SHEET_RECIPIENTS}' 탭에 체크된 수신자가 없어 기존 설정값으로 발송합니다.")
+        log_error(f"⚠️ '{SHEET_RECIPIENTS}' 탭에 '{kind}' 수신자가 없어 기존 설정값으로 발송합니다.")
         return fallback
     return ", ".join(emails)
 
@@ -170,10 +181,11 @@ def seed_recipients_if_missing(sheet_id, default_recipients: str):
         return
     try:
         ws = get_or_create_worksheet(sheet_id, SHEET_RECIPIENTS, rows=50, cols=4)
-        grid = [RECIPIENTS_HEADER] + [[e, "V"] for e in emails]
+        # 최초 생성 시엔 기존 동작(전원이 둘 다 받음)을 그대로 재현 — 이후 웹앱에서 분리
+        grid = [RECIPIENTS_HEADER] + [[e, "V", "V"] for e in emails]
         ws.update("A1", grid, value_input_option="USER_ENTERED")
-        apply_table_borders(ws, header_row=1, n_data_rows=len(emails), n_cols=2)
-        log_error(f"ℹ️ '{SHEET_RECIPIENTS}' 탭을 생성했습니다 ({len(emails)}명, 전원 수신). "
+        apply_table_borders(ws, header_row=1, n_data_rows=len(emails), n_cols=3)
+        log_error(f"ℹ️ '{SHEET_RECIPIENTS}' 탭을 생성했습니다 ({len(emails)}명, 알림·뉴스레터 모두 수신). "
                   f"이후에는 승인 웹앱에서 관리하세요.")
     except Exception as e:
         log_error(f"⚠️ '{SHEET_RECIPIENTS}' 탭 생성 실패 (발송에는 영향 없음): {e}")

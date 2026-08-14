@@ -127,7 +127,7 @@ def main():
     # ── 6. 이메일 조립 + 발송 ──
     formatted_date, subject = get_formatted_date_for_tomorrow()
     # 수신자는 '수신자' 탭(웹앱에서 관리)을 우선하고, 없으면 EMAIL_RECIPIENTS로 폴백
-    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS)
+    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS, kind="newsletter")
     if TEST_MODE:
         subject = f"[TEST] {subject}"
         recipients = recipients.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만

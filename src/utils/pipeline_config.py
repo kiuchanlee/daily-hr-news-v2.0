@@ -42,8 +42,12 @@ KEYWORD_PERF_HEADER = ["날짜", "키워드", "후보수", "GPT추천수", "최�
 # '수신자' 탭 — 승인 웹앱에서 수신자를 확인/추가/체크할 수 있게 하려고 시트로 옮긴 목록.
 # (EMAIL_RECIPIENTS는 GitHub Secret이라 웹앱에서 수정할 수 없어서 필요했음)
 # 이 탭이 없거나 체크된 사람이 없으면 기존 EMAIL_RECIPIENTS로 폴백한다.
+# 알림메일(승인 담당자)과 뉴스레터(실제 구독자)는 받아야 할 사람이 달라서 컬럼을 분리했다.
+# 구버전 2컬럼("이메일","사용여부") 시트는 V인 사람을 양쪽 다 수신으로 간주해 호환한다.
 SHEET_RECIPIENTS = os.getenv("SHEET_RECIPIENTS", "수신자")
-RECIPIENTS_HEADER = ["이메일", "사용여부"]
+RECIPIENTS_HEADER = ["이메일", "알림메일", "뉴스레터"]
+RECIPIENT_KIND_NOTIFY = "notify"        # 후보 준비완료 알림 (승인 페이지 링크 포함)
+RECIPIENT_KIND_NEWSLETTER = "newsletter"  # 최종 완성본 뉴스레터
 
 
 def clean_cell(v) -> str:

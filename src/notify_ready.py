@@ -108,7 +108,7 @@ def main():
     subject = f"[HR뉴스봇] 오늘의 후보 {candidate_count}건 준비완료 — 확인해주세요"
     # 첫 실행이라 '수신자' 탭이 없으면 현재 Secret 값으로 만들어 둔다 (웹앱에서 바로 편집 가능)
     seed_recipients_if_missing(SHEET_ID, EMAIL_RECIPIENTS)
-    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS)
+    recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS, kind="notify")
     if os.getenv("TEST_MODE", "").lower() == "true":
         subject = f"[TEST] {subject}"
         recipients = recipients.split(",")[0].strip()  # 테스트는 첫 번째 수신자에게만

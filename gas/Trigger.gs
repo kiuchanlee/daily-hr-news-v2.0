@@ -327,22 +327,27 @@ function parseExclReason_(saved) {
   return { card: '', detail: s };
 }
 
-/** '수신자' 탭을 읽어 [{email, enabled}] 배열로 반환. 탭이 없으면 빈 배열. */
+/** '수신자' 탭을 읽어 [{email, notify, newsletter}] 배열로 반환. 탭이 없으면 빈 배열.
+ *  구버전 2컬럼(이메일/사용여부) 시트는 V인 사람을 양쪽 다 수신으로 간주해 호환한다. */
 function readRecipients_() {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECIPIENTS);
   if (!sheet) return [];
   const values = sheet.getDataRange().getValues();
+  const legacy = values.length > 0 && values[0].length <= 2;   // 구버전 스키마 판별
   const out = [];
   for (let i = 0; i < values.length; i++) {
     const email = String(values[i][0] || '').trim();
     if (!email || email.indexOf('@') < 0) continue;   // 헤더행/빈칸/잘못된 값 제외
-    out.push({ email: email, enabled: String(values[i][1] || '').trim().toUpperCase() === 'V' });
+    const b = String(values[i][1] || '').trim().toUpperCase() === 'V';
+    const c = String(values[i][2] || '').trim().toUpperCase() === 'V';
+    out.push({ email: email, notify: legacy ? b : b, newsletter: legacy ? b : c });
   }
   return out;
 }
 
 /** google.script.run으로 호출: 수신자 목록 저장.
- *  최소 1명은 체크되어 있어야 저장된다 (아무도 안 받는 상태가 저장되는 사고 방지 — 사용자 선택). */
+ *  알림메일/뉴스레터 각각 최소 1명은 체크되어야 저장된다
+ *  (알림 0명이면 승인할 사람이 없고, 뉴스레터 0명이면 발송 의미가 없음 — 사용자 선택). */
 function saveRecipientsAction(items) {
   try {
     const seen = {};
@@ -352,21 +357,23 @@ function saveRecipientsAction(items) {
       if (!email || email.indexOf('@') < 1 || email.indexOf('.') < 0) return;  // 형식 검증
       if (seen[email.toLowerCase()]) return;                                    // 중복 제거
       seen[email.toLowerCase()] = true;
-      rows.push([email, it.enabled ? 'V' : '']);
+      rows.push([email, it.notify ? 'V' : '', it.newsletter ? 'V' : '']);
     });
 
     if (!rows.length) return { ok: false, error: '유효한 이메일이 하나도 없습니다.' };
-    const checked = rows.filter(function (r) { return r[1] === 'V'; }).length;
-    if (!checked) return { ok: false, error: '최소 1명은 체크되어야 합니다.' };
+    const notifyCount = rows.filter(function (r) { return r[1] === 'V'; }).length;
+    const newsCount = rows.filter(function (r) { return r[2] === 'V'; }).length;
+    if (!notifyCount) return { ok: false, error: '알림메일 수신자를 최소 1명 체크해주세요.' };
+    if (!newsCount) return { ok: false, error: '뉴스레터 수신자를 최소 1명 체크해주세요.' };
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     let sheet = ss.getSheetByName(SHEET_RECIPIENTS);
     if (!sheet) sheet = ss.insertSheet(SHEET_RECIPIENTS);
     sheet.clear();
-    sheet.getRange(1, 1, 1, 2).setValues([['이메일', '사용여부']]);
-    sheet.getRange(1, 1, 1, 2).setFontWeight('bold');
-    sheet.getRange(2, 1, rows.length, 2).setValues(rows);
-    return { ok: true, total: rows.length, checked: checked };
+    sheet.getRange(1, 1, 1, 3).setValues([['이메일', '알림메일', '뉴스레터']]);
+    sheet.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sheet.getRange(2, 1, rows.length, 3).setValues(rows);
+    return { ok: true, total: rows.length, notify: notifyCount, newsletter: newsCount };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
@@ -378,10 +385,12 @@ function doGet(e) {
   const { rows } = readCandidates_();
   const todayLabel = todayLabelKor_();
   const recipients = readRecipients_();
-  const recipCheckedCount = recipients.filter(function (r) { return r.enabled; }).length;
+  const recipNotifyCount = recipients.filter(function (r) { return r.notify; }).length;
+  const recipNewsCount = recipients.filter(function (r) { return r.newsletter; }).length;
   const recipRowsHtml = recipients.map(function (r) {
     return '<div class="recipRow">'
-      + '<input type="checkbox" class="recipChk"' + (r.enabled ? ' checked' : '') + '>'
+      + '<input type="checkbox" class="recipNotify"' + (r.notify ? ' checked' : '') + '>'
+      + '<input type="checkbox" class="recipNews"' + (r.newsletter ? ' checked' : '') + '>'
       + '<span class="recipEmail">' + escapeHtml_(r.email) + '</span>'
       + '<button type="button" class="recipDel" onclick="removeRecipient(this)">✕</button>'
       + '</div>';
@@ -448,8 +457,17 @@ function doGet(e) {
                       padding:12px 14px; margin:8px 0 14px; }
         .recipTitle { font-size:14px; font-weight:bold; color:#0A1F44; margin-bottom:8px; }
         .recipHint { font-size:12px; font-weight:normal; color:#9AA3B5; }
+        .recipLegend { display:flex; flex-direction:column; gap:2px; font-size:12px; color:#9AA3B5;
+                       margin-bottom:8px; }
+        .recipLegendItem b { color:#2F5597; }
+        /* 헤더 라벨("알림"/"발송")이 체크박스 폭(20px)에 안 맞아 세로로 깨지던 것 방지:
+           nowrap + 체크박스와 같은 28px 폭으로 통일해 열이 정확히 정렬되게 함 */
+        .recipHead { display:flex; align-items:center; gap:8px; font-size:10.5px; color:#9AA3B5;
+                     font-weight:bold; border-bottom:1px solid #ECEFF5; padding-bottom:4px; }
+        .recipHead span { width:28px; flex-shrink:0; text-align:center; white-space:nowrap; }
+        .recipHead .recipHeadEmail { width:auto; flex:1; text-align:left; }
         .recipRow { display:flex; align-items:center; gap:8px; padding:5px 0; font-size:14px; }
-        .recipRow input[type=checkbox] { width:20px; height:20px; flex-shrink:0; }
+        .recipRow input[type=checkbox] { width:28px; height:20px; flex-shrink:0; }
         .recipEmail { flex:1; min-width:0; word-break:break-all; color:#0A1F44; }
         .recipDel { border:none; background:none; color:#B3261E; font-size:15px; padding:0 4px; flex-shrink:0; }
         .recipAdd { display:flex; gap:6px; margin-top:8px; }
@@ -518,11 +536,16 @@ function doGet(e) {
     <body>
       <div class="titleRow">
         <h1>오늘의 HR 뉴스 후보 (${rows.length}건)</h1>
-        <button type="button" id="recipBtn" class="recipBtn" onclick="toggleRecipients()">✉️ 수신자 ${recipCheckedCount}명</button>
+        <button type="button" id="recipBtn" class="recipBtn" onclick="toggleRecipients()">✉️ 알림 ${recipNotifyCount} / 발송 ${recipNewsCount}</button>
       </div>
 
       <div class="recipPanel" id="recipPanel" style="display:none;">
-        <div class="recipTitle">수신자 관리 <span class="recipHint">(체크된 사람에게만 발송)</span></div>
+        <div class="recipTitle">수신자 관리</div>
+        <div class="recipLegend">
+          <span class="recipLegendItem"><b>알림</b> 후보 준비완료 안내 (승인 담당자)</span>
+          <span class="recipLegendItem"><b>발송</b> 최종 뉴스레터 (구독자)</span>
+        </div>
+        <div class="recipHead"><span>알림</span><span>발송</span><span class="recipHeadEmail">이메일</span></div>
         <div id="recipList">${recipRowsHtml}</div>
         <div class="recipAdd">
           <input type="email" id="recipInput" placeholder="추가할 이메일 입력" autocapitalize="off" autocorrect="off">
@@ -596,7 +619,9 @@ function doGet(e) {
           }
           const row = document.createElement('div');
           row.className = 'recipRow';
-          row.innerHTML = '<input type="checkbox" class="recipChk" checked>'
+          // 새로 추가한 사람은 기본적으로 뉴스레터만 수신 (알림은 승인 담당자용이라 명시적으로 켜게)
+          row.innerHTML = '<input type="checkbox" class="recipNotify">'
+            + '<input type="checkbox" class="recipNews" checked>'
             + '<span class="recipEmail"></span>'
             + '<button type="button" class="recipDel" onclick="removeRecipient(this)">✕</button>';
           row.querySelector('.recipEmail').innerText = email;   // innerText로 넣어 HTML 주입 방지
@@ -608,11 +633,16 @@ function doGet(e) {
           const items = Array.from(document.querySelectorAll('.recipRow')).map(function (row) {
             return {
               email: row.querySelector('.recipEmail').innerText.trim(),
-              enabled: row.querySelector('.recipChk').checked
+              notify: row.querySelector('.recipNotify').checked,
+              newsletter: row.querySelector('.recipNews').checked
             };
           });
-          if (!items.some(function (it) { return it.enabled; })) {
-            document.getElementById('recipStatus').innerText = '❌ 최소 1명은 체크되어야 합니다.';
+          if (!items.some(function (it) { return it.notify; })) {
+            document.getElementById('recipStatus').innerText = '❌ 알림메일 수신자를 최소 1명 체크해주세요.';
+            return;
+          }
+          if (!items.some(function (it) { return it.newsletter; })) {
+            document.getElementById('recipStatus').innerText = '❌ 뉴스레터 수신자를 최소 1명 체크해주세요.';
             return;
           }
           const btn = document.getElementById('recipSaveBtn');
@@ -623,8 +653,10 @@ function doGet(e) {
               btn.disabled = false;
               if (res.ok) {
                 document.getElementById('recipStatus').innerText =
-                  '✅ 저장 완료 — 전체 ' + res.total + '명 중 ' + res.checked + '명 수신';
-                document.getElementById('recipBtn').innerText = '✉️ 수신자 ' + res.checked + '명';
+                  '✅ 저장 완료 — 전체 ' + res.total + '명 (알림 ' + res.notify
+                  + '명 / 뉴스레터 ' + res.newsletter + '명)';
+                document.getElementById('recipBtn').innerText =
+                  '✉️ 알림 ' + res.notify + ' / 발송 ' + res.newsletter;
               } else {
                 document.getElementById('recipStatus').innerText = '❌ ' + res.error;
               }
