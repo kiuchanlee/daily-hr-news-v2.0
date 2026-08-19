@@ -10,6 +10,8 @@ import json
 import os
 from datetime import datetime, timedelta  # timedelta: 퓨샷 보관기한 및 7일 이동평균 계산에 사용
 
+import pandas as pd  # 우선순위 컬럼 숫자 파싱(to_numeric)에 사용
+
 from utils.logger import log_info, log_error
 from utils.google_sheet_utils import replace_today_and_append
 from utils.pipeline_config import SHEET_ID, SHEET_HISTORY, now_kst, clean_cell
@@ -18,10 +20,19 @@ HISTORY_HEADER = ["날짜", "헤드라인", "매체명", "URL", "선정이유", 
 SHEET_QUALITY_LOG = "선별품질로그"
 # 2026-08-14 컬럼 정리: SHEET_RAW("API수집결과")에 GPT추천 통과분만 올라오는 구조라
 # "전체후보"≡"GPT추천수", "유지"≡"최종승인수", "사용자추가"≡0 으로 항상 중복/무의미했던
-# 3개 컬럼을 제거했다. 핵심 지표는 "정확도(승인/추천)" = 최종승인수÷GPT추천수(정밀도).
+# 3개 컬럼을 제거했다.
+#
+# 2026-08-19 지표 재설계: "정확도(승인/추천)"·"7일평균정확도"·"TOP15일치율"을 제거하고
+# 아래 4개(일치율@n / 7일평균일치율 / 자동화시오발송 / 순위권밖승인)로 교체했다.
+# 이유는 log_selection_quality()의 주석 참고 — 요약하면 옛 지표들은 분모가 고정값이라
+# GPT 실력과 무관하게 거의 안 움직였다.
 # ⚠️ 컬럼을 다시 바꿀 때: 아래 조회는 인덱스가 아니라 헤더 이름으로 찾으므로 순서 변경에
 #    안전하지만, 시트에 이미 쌓인 과거 행은 옛 순서 그대로라 헤더만 바꾸면 어긋나 보인다.
-QUALITY_LOG_HEADER = ["날짜", "GPT추천수", "최종승인수", "사용자제외(GPT과다추천)", "정확도(승인/추천)", "7일평균정확도", "TOP15일치율", "실험설정"]
+#    (2026-08-19 교체 시점의 과거 행도 5번째 이후 칸이 옛 지표값이라 새 헤더와 의미가
+#     맞지 않는다 — 앞 4개 컬럼은 그대로 정렬되므로, 옛 지표 칸은 시트에서 직접 비우면 된다.)
+AGREEMENT_COL = "일치율@n"  # 7일 이동평균 조회가 이 이름으로 컬럼을 찾으므로 헤더와 반드시 동일해야 함
+QUALITY_LOG_HEADER = ["날짜", "GPT추천수", "최종승인수", "사용자제외(GPT과다추천)",
+                      AGREEMENT_COL, "7일평균일치율", "자동화시오발송", "순위권밖승인", "실험설정"]
 
 FEWSHOT_JSON_PATH = os.path.join("data", "fewshot_examples.json")
 RETENTION_DAYS = 60
@@ -286,16 +297,19 @@ def archive_daily_selection(df, selected_col="최종선택", headline_col="헤�
         log_error(f"⚠️ 발송이력 아카이브 실패: {e}")
 
 
-def _recent_precision_average(today, today_precision, days=7):
-    """선별품질로그 탭의 과거 행에서 최근 N일 정확도(최종승인수÷GPT추천수) 이동평균을 계산.
-    과거 행에 '정확도' 컬럼이 없어도(구버전 행) GPT추천수/최종승인수 원본 컬럼에서 재계산하므로
-    과거 데이터와 호환됨. 오늘 값(today_precision)도 평균에 포함.
+def _recent_agreement_average(today, today_agreement, days=7):
+    """선별품질로그 탭의 과거 행에서 최근 N일 '일치율@n' 이동평균을 계산.
+    오늘 값(today_agreement)도 평균에 포함.
+
+    옛 지표(정확도(승인/추천))만 있는 과거 행은 건너뛴다 — 일치율@n은 기사 단위 순위 정보가
+    있어야 구할 수 있고 로그에는 집계값만 남아서 소급 재계산이 불가능하다. 그래서 교체 직후
+    며칠은 표본이 적고, 새 지표가 7일 쌓이면 제 값에 도달한다.
     ⚠️ 이 값은 로그/관찰용이다 — 자동 승인 등 어떤 동작도 이 값으로 트리거하지 않는다
     (자동화 게이트 판단은 데이터가 충분히 쌓인 뒤 별도 단계에서)."""
     from utils.google_sheet_utils import get_all_values
 
     cutoff = today - timedelta(days=days - 1)
-    precisions = [today_precision] if today_precision is not None else []
+    ratios = [today_agreement] if today_agreement is not None else []
     try:
         values = get_all_values(SHEET_ID, SHEET_QUALITY_LOG)
         if not values:
@@ -304,14 +318,13 @@ def _recent_precision_average(today, today_precision, days=7):
         # 조용히 엉뚱한 값을 읽게 된다 (2026-08-14 컬럼 정리로 실제로 인덱스가 밀렸음)
         header = [str(h).strip() for h in values[0]]
         try:
-            gpt_i = header.index("GPT추천수")
-            final_i = header.index("최종승인수")
+            col_i = header.index(AGREEMENT_COL)
         except ValueError:
-            log_info("ℹ️ 선별품질로그 헤더에서 GPT추천수/최종승인수를 못 찾음 → 오늘 값만으로 계산")
+            log_info(f"ℹ️ 선별품질로그에 '{AGREEMENT_COL}' 컬럼이 아직 없음 → 오늘 값만으로 계산")
             raise ValueError("헤더 불일치")
 
         for row in values[1:]:
-            if len(row) <= max(gpt_i, final_i):
+            if len(row) <= col_i:
                 continue
             try:
                 d = datetime.strptime(str(row[0]).strip()[:10], "%Y-%m-%d")
@@ -319,19 +332,20 @@ def _recent_precision_average(today, today_precision, days=7):
                 continue
             if d < cutoff or d.date() == today.date():  # 오늘 행은 위에서 이미 포함(중복 방지)
                 continue
-            try:
-                gpt_count = int(str(row[gpt_i]).strip())
-                final_count = int(str(row[final_i]).strip())
-            except Exception:
+            # 시트에는 "75.0%" 형태로 저장되므로 % 기호를 떼고 되돌린다
+            cell = str(row[col_i]).strip().rstrip("%")
+            if not cell:
                 continue
-            if gpt_count > 0:
-                precisions.append(final_count / gpt_count)
+            try:
+                ratios.append(float(cell) / 100)
+            except ValueError:
+                continue
     except Exception as e:
         log_info(f"ℹ️ 과거 선별품질로그 조회 실패 → 오늘 값만으로 계산: {e}")
 
-    if not precisions:
+    if not ratios:
         return None
-    return sum(precisions) / len(precisions)
+    return sum(ratios) / len(ratios)
 
 
 def archive_user_exclusions(df, selected_col="최종선택", headline_col="헤드라인",
@@ -432,9 +446,9 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     개선되고 있는지 눈으로 검증할 수 있는 지표. GPT추천 컬럼이 없는(이전 버전 Sheet) 경우엔
     비교 불가하므로 조용히 건너뜀.
 
-    핵심 지표는 정확도(승인/추천) = 최종승인수 ÷ GPT추천수 (정밀도).
-    유지/사용자추가 컬럼은 현 아키텍처(SHEET_RAW=GPT추천분만)에서 항상 중복/0이지만
-    과거 행과의 호환을 위해 컬럼 자체는 유지한다 (QUALITY_LOG_HEADER 주석 참고)."""
+    핵심 지표는 일치율@n = (GPT 상위 n개 ∩ 승인) ÷ n, n = 그날 최종승인 건수.
+    "사람이 손대지 않고 GPT 상위 n개를 그대로 발송했다면 내 선택과 몇 % 같았나"를 뜻하며,
+    완전자동화(4단계) 진입 판단에 그대로 쓰이는 값이다. 자세한 근거는 아래 주석 참고."""
     if gpt_col not in df.columns:
         log_info(f"ℹ️ '{gpt_col}' 컬럼이 없어 선별품질로그를 건너뜁니다 (신규 Sheet부터 기록됨).")
         return
@@ -448,22 +462,51 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     final_count = int(final_v.sum())
     removed = int((gpt_v & ~final_v).sum())           # 사람이 제외 (GPT가 과다 추천한 것)
 
-    precision = (final_count / gpt_count) if gpt_count > 0 else None
-    avg7 = _recent_precision_average(today, precision, days=7)
-    precision_str = f"{precision:.1%}" if precision is not None else ""
-    avg7_str = f"{avg7:.1%}" if avg7 is not None else ""
-
-    # TOP15일치율: GPT가 우선순위(1~15)를 매긴 기사 중 사람이 실제 승인한 비율.
-    # "GPT의 중요도 판단이 사람과 얼마나 일치하나"를 매일 수치로 남긴다 (랭킹 개선 근거).
-    # ⚠️ fillna("") 필수: 시트의 빈 셀은 NaN이고 NaN은 `!= ""` 비교에서 True가 되어
-    #    순위가 없는 행까지 "순위 매겨진 건"으로 세어버린다. 그러면 분모가 전체 건수가 되어
-    #    TOP15일치율이 정확도(승인/추천)와 항상 같은 값이 된다 (2026-08-14 사용자 지적으로 발견).
-    top15_str = ""
+    # ── 랭킹 일치 지표 (2026-08-19 재설계, 사용자 지적으로) ──────────────────────
+    # 버린 지표 ①"정확도(승인/추천) = 최종승인수÷GPT추천수": 분모는 추천 캡(50)으로 고정이고
+    #   분자는 사용자의 승인 습관(늘 10~15건)으로 고정이라 항상 20~30%에 갇혔다. 승인 12건이
+    #   GPT 순위 1~12위 그대로인 날(완벽)과 30~50위에서 겨우 찾아낸 날(엉망)이 똑같이 24%로
+    #   찍혀서, GPT 실력 변화를 전혀 잡아내지 못했다. 7일평균정확도도 그 값의 평균이라 동일.
+    # 버린 지표 ②"TOP15일치율 = 상위15위 중 승인 ÷ 15": 분모가 15로 고정인데 승인은 10~15건
+    #   으로 날마다 달라서 "날마다 만점이 달라지는" 문제가 있었다 (10건 승인한 날은 GPT가
+    #   완벽해도 10/15=67%가 천장). 날짜 간 비교가 불가능한 지표였다.
+    #
+    # 새 지표: n = 그날 승인 건수로 두고 GPT 상위 n개와 승인 n개를 "같은 개수끼리" 비교한다.
+    #   완전 일치 시 항상 100%가 되어 날짜 비교가 가능해지고, 의미도 명확하다 —
+    #   "GPT 상위 n개를 그대로 발송했다면 내 선택과 몇 % 같았나".
+    # 함께 남기는 정수 2개 (n이 12쯤이라 비율보다 개수가 직관적):
+    #   자동화시오발송 = n − 일치수 : 자동 발송했다면 사용자 기준과 달랐을 건수.
+    #                                0~1건으로 안정되면 자동화 가능하다는 신호.
+    #   순위권밖승인   = 승인분 중 순위가 없는(= GPT가 Top15 밖으로 밀어낸) 건수.
+    #                                매일 0이면 50건까지 검토하는 안전망이 값을 못 만들고 있다는
+    #                                뜻이라 검토 범위를 줄여도 되고, 2~4건이면 50건 유지 근거가 된다.
+    # ⚠️ 이 지표들은 모두 "추천 50건 안에서의 랭킹 품질"만 본다. GPT가 애초에 50위 밖으로
+    #    내친 기사를 사용자가 원했을지는 여전히 측정 불가(사용자가 보는 게 50건뿐) —
+    #    기존 recall 사각지대와 같은 한계이며 이 변경으로 해결되지 않는다.
+    agreement = None
+    auto_miss = ""
+    outside_rank = ""
     if "우선순위" in df.columns:
-        ranked = df["우선순위"].fillna("").astype(str).str.strip() != ""
+        # 빈 셀(NaN)과 비숫자는 to_numeric(errors="coerce")로 NaN 처리 → notna()가 순위 보유 여부.
+        # (문자열 `!= ""` 비교는 NaN이 True가 되어 순위 없는 행까지 세어버린다 — 2026-08-14 버그)
+        ranks = pd.to_numeric(df["우선순위"], errors="coerce")
+        ranked = ranks.notna()
         ranked_count = int(ranked.sum())
-        if ranked_count > 0:
-            top15_str = f"{int((ranked & final_v).sum()) / ranked_count:.1%}"
+        outside_rank = int((final_v & ~ranked).sum())
+        # 비교 개수 k: 승인 건수와 순위 부여 건수 중 작은 쪽. GPT가 Top15까지만 순위를 매기므로
+        # 승인이 15건을 넘는 날엔 k=15가 되고, 랭킹 실패로 순위가 없는 날엔 k=0이 되어 건너뛴다.
+        k = min(final_count, ranked_count)
+        if k > 0:
+            # 값 비교(ranks <= k)가 아니라 "가장 작은 k개"를 취한다 — GPT 응답 이상으로 순위가
+            # 1..n 연속이 아닐 때도 항상 정확히 k개를 비교하게 하기 위함.
+            topk_idx = ranks[ranked].sort_values().index[:k]
+            match = int(final_v.loc[topk_idx].sum())
+            agreement = match / k
+            auto_miss = k - match
+
+    agreement_str = f"{agreement:.1%}" if agreement is not None else ""
+    avg7 = _recent_agreement_average(today, agreement, days=7)
+    avg7_str = f"{avg7:.1%}" if avg7 is not None else ""
 
     # 실험설정: 그날의 정확도가 "어떤 설정에서" 나온 값인지 매일 함께 기록 — 설정을 바꾼
     # 전후로 정확도가 실제로 움직이는지 나중에 대조할 수 있게 하는 A/B 실험 장치.
@@ -475,13 +518,14 @@ def log_selection_quality(df, gpt_col="GPT추천", selected_col="최종선택"):
     )
 
     row = [today_str, str(gpt_count), str(final_count), str(removed),
-           precision_str, avg7_str, top15_str, experiment_config]
+           agreement_str, avg7_str, str(auto_miss), str(outside_rank), experiment_config]
     try:
         replace_today_and_append(SHEET_ID, SHEET_QUALITY_LOG, QUALITY_LOG_HEADER, today_str, [row])
         log_info(
             f"📊 선별품질로그 기록: GPT추천 {gpt_count} / 최종승인 {final_count} "
-            f"/ 사용자제외 {removed} / 정확도 {precision_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'} "
-            f"/ TOP15일치율 {top15_str or 'n/a'}"
+            f"/ 사용자제외 {removed} / 일치율@n {agreement_str or 'n/a'} / 7일평균 {avg7_str or 'n/a'} "
+            f"/ 자동화시오발송 {auto_miss if auto_miss != '' else 'n/a'}건 "
+            f"/ 순위권밖승인 {outside_rank if outside_rank != '' else 'n/a'}건"
         )
     except Exception as e:
         log_error(f"⚠️ 선별품질로그 기록 실패: {e}")
