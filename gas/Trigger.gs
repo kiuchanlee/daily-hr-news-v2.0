@@ -433,10 +433,15 @@ function doGet(e) {
     <!DOCTYPE html>
     <html>
     <head>
-      <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-      <meta name="apple-mobile-web-app-capable" content="yes">
-      <meta name="apple-mobile-web-app-title" content="HR 뉴스 승인">
-      <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+      <!-- meta 태그를 여기에 쓰면 GAS가 전부 무시한다("Meta tags included directly in an
+           Apps Script HTML file are ignored" — HtmlOutput 공식 문서). 이 HTML은 샌드박스
+           iframe 안에 들어가고 브라우저가 실제로 렌더링하는 건 바깥 래퍼 페이지라,
+           여기 쓴 viewport는 바깥에 적용되지 않아 모바일에서 데스크톱 폭(약 980px)으로
+           렌더 → 전체가 축소되어 핀치 확대가 필요해진다.
+           → 반드시 아래 return 문의 addMetaTag()로 붙일 것. (허용 태그는 viewport,
+             apple-mobile-web-app-capable, mobile-web-app-capable, google-site-verification
+             네 개뿐. apple-mobile-web-app-title / -status-bar-style은 허용 목록 밖이라
+             GAS에서는 설정 불가 — 홈 화면 이름은 setTitle() 값이 쓰인다.) -->
       <title>HR 뉴스 승인</title>
       <style>
         * { box-sizing: border-box; }
@@ -833,7 +838,14 @@ function doGet(e) {
     </body>
     </html>
   `;
-  return HtmlService.createHtmlOutput(html).setTitle('HR 뉴스 승인');
+  // meta 태그는 HTML 안이 아니라 여기서 붙여야 실제로 적용된다 (위 head의 주석 참고).
+  // maximum-scale은 의도적으로 넣지 않음 — 확대가 필요 없어지는 게 정상 상태이고,
+  // 필요할 때 확대할 여지는 남겨두는 편이 접근성상 낫다 (iOS는 무시하기도 함).
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('HR 뉴스 승인')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .addMetaTag('apple-mobile-web-app-capable', 'yes')
+    .addMetaTag('mobile-web-app-capable', 'yes');
 }
 
 /** google.script.run으로 호출: 최신 Job1/Job2 상태 조회. */
