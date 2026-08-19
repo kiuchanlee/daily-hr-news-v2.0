@@ -2,6 +2,33 @@
 
 이 프로젝트의 일자별 변경 이력. 최신이 위. 설계 배경과 버그 상세는 `CLAUDE.md` 참고.
 
+## 2026-08-19
+
+### 모바일에서 화면이 축소되어 핀치 확대가 필요했던 문제 (viewport 미적용)
+- 승인 웹앱을 폰에서 열면 전체가 작게 렌더링되어 확대해야 읽을 수 있었음.
+  원인은 CSS가 아니라 **viewport 메타 태그가 아예 적용되지 않고 있던 것**
+- **GAS는 HTML 파일에 직접 쓴 meta 태그를 전부 무시한다** ("Meta tags included directly in an
+  Apps Script HTML file are ignored" — `HtmlOutput` 공식 문서). 이 HTML은 샌드박스 iframe에
+  들어가고 브라우저가 실제로 렌더링하는 건 `script.google.com`의 **바깥 래퍼 페이지**라,
+  head에 쓴 viewport는 바깥에 적용되지 않음 → 모바일 브라우저가 바깥 페이지를 데스크톱
+  기본 폭(약 980px)으로 잡고 전체를 축소해버렸음
+- **`HtmlOutput.addMetaTag()`로 붙이는 것이 실제 적용되는 유일한 경로.** `viewport` +
+  `apple-mobile-web-app-capable` + `mobile-web-app-capable` 추가 (iOS에서 홈 화면 실행 시
+  주소창 없는 전체화면 동작 확인)
+- `addMetaTag()` **허용 태그는 4개뿐** — `viewport`, `apple-mobile-web-app-capable`,
+  `mobile-web-app-capable`, `google-site-verification`. `apple-mobile-web-app-title`과
+  `-status-bar-style`은 허용 목록 밖이라 GAS에서는 설정 불가(홈 화면 이름은 `setTitle()` 값)
+- `maximum-scale`은 의도적으로 제외 — 확대가 불필요해지는 게 정상 상태이고, 확대 여지를
+  남기는 편이 접근성상 낫다 (iOS는 이 값을 무시하기도 함)
+- head의 무효 meta 4개는 제거하고 같은 자리에 "여기 쓰면 무시된다 / `addMetaTag`로 붙일 것 /
+  허용 태그는 4개뿐"을 주석으로 남겨 재발 방지
+- **안드로이드 한계(수정 불가, 문서화만)**: 화면 크기 문제는 동일하게 해결되지만, Chrome의
+  설치형(주소창 없는 standalone)은 **web app manifest 필수**(`icons` 192·512px/`start_url`/
+  `display`)인데 GAS는 manifest를 붙일 수단이 없음 — `<link rel="manifest">`는 iframe 안이라
+  무효이고 `addMetaTag()`는 meta 태그만 지원. 홈 화면 바로가기로 실행은 되지만 Chrome UI가 남음
+- **주의**: `gas/`는 원본 보관용이라 커밋만으로는 반영되지 않음. Apps Script 편집기에 붙여넣고
+  **"새 버전"으로 재배포**해야 실제 웹앱에 적용됨
+
 ## 2026-08-14
 
 ### 승인 웹앱에서 수신자 관리 (우측 상단 패널)
