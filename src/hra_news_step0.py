@@ -277,7 +277,16 @@ def main():
     output_file = os.path.join(output_dir, get_today_filename("step0_raw.csv"))
 
     # 시작 날짜 기준 (타임존 naive)
-    start_date = (now_kst() - timedelta(days=1)).date()
+    # 월~목은 어제+오늘(2일치)이면 충분하지만, 금/토/일은 발송이 없는 주말이 껴 있어
+    # 다음 발송(월요일자) 준비 시 금요일 기사가 통째로 빠지는 문제가 있었다 (2026-09-04).
+    # 그래서 금/토/일에는 그제+어제+오늘(3일치)까지 참고하도록 넓힌다. 이미 보낸 기사가
+    # 다시 섞여 들어올 위험은 selection_validator의 "최근 3일 발송이력" novelty 검증이
+    # 걸러주므로, 창을 넓히는 것만으로 안전하게 해결된다.
+    _weekday = now_kst().weekday()  # 월=0 ... 금=4, 토=5, 일=6
+    LOOKBACK_DAYS_DEFAULT = 1
+    LOOKBACK_DAYS_WEEKEND = 2
+    lookback_days = LOOKBACK_DAYS_WEEKEND if _weekday in (4, 5, 6) else LOOKBACK_DAYS_DEFAULT
+    start_date = (now_kst() - timedelta(days=lookback_days)).date()
 
     # ── 키워드 소스: Sheet '키워드' 탭 우선, 실패 시 코드 내 목록 폴백 ──
     queries, kw_note = _load_keywords_from_sheet(queries)
