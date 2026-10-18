@@ -6,6 +6,7 @@
 #            SHEET_EXCLUDED 탭에서 수동으로만 확인 가능. 대신 크롤링 비용/시간이 줄어듦.)
 
 import os
+import time
 from datetime import datetime
 import pandas as pd
 import requests
@@ -18,16 +19,51 @@ from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst, clean_cel
                                     EXCLUDED_HEADER, EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT,
                                     KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER)
 
+# 본문 요청 실패 시 재시도 횟수. 2026-10-18 로그 확인 결과 실패의 대부분이
+# requests/urllib3의 연결 계열 예외(ConnectionError/Timeout, 메시지가
+# "HTTPSConnectionPool(...)"로 시작)였음 — GitHub Actions 러너 IP에 대한
+# 네이버 측 연결 레벨 차단/지연으로 추정(HTTP 403 같은 정상 응답이 아니라
+# 연결 자체가 거부/지연됨). 기존엔 재시도가 전혀 없어 일시적 지연도 바로
+# 실패 처리되던 것을 완화.
+BODY_FETCH_RETRIES = 2
+BODY_FETCH_TIMEOUT = (5, 15)  # (connect, read) — 네이버 응답이 느려질 때 read 쪽에 더 여유를 둠
+
+
 def get_naver_news_body(url: str) -> str:
-    """네이버 뉴스 URL에서 본문 텍스트 추출. 실패 시 오류 메시지 반환."""
+    """네이버 뉴스 URL에서 본문 텍스트 추출. 실패 시 오류 메시지 반환.
+
+    연결/타임아웃 계열 실패는 일시적일 수 있어 짧게 재시도하고, 실패 원인(HTTP
+    상태코드 / 예외 종류 / 셀렉터 불일치)을 구분해 로그로 남긴다 — 이전에는 원인
+    구분 없이 예외 메시지만 셀에 저장돼 운영 중 원인 파악이 불가능했음.
+    """
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-    try:
-        res = requests.get(url, headers=headers, timeout=10)
-        soup = BeautifulSoup(res.text, "html.parser")
-        content = soup.select_one("#dic_area, #newsct_article, .article_body")
-        return content.get_text(separator="\n", strip=True) if content else "❌ 본문 미검출"
-    except Exception as e:
-        return f"❌ 수집 실패: {e}"
+    for attempt in range(BODY_FETCH_RETRIES + 1):
+        is_last_attempt = attempt == BODY_FETCH_RETRIES
+        try:
+            res = requests.get(url, headers=headers, timeout=BODY_FETCH_TIMEOUT)
+            if res.status_code != 200:
+                if not is_last_attempt:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                log_error(f"⚠️ 본문 수집 실패(HTTP {res.status_code}, {attempt + 1}회 시도): {url}")
+                return f"❌ 수집 실패: HTTP {res.status_code}"
+
+            soup = BeautifulSoup(res.text, "html.parser")
+            content = soup.select_one("#dic_area, #newsct_article, .article_body")
+            if content:
+                return content.get_text(separator="\n", strip=True)
+            log_error(f"⚠️ 본문 미검출(셀렉터 불일치): {url}")
+            return "❌ 본문 미검출"
+
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if not is_last_attempt:
+                time.sleep(2 * (attempt + 1))
+                continue
+            log_error(f"⚠️ 본문 수집 실패(연결/타임아웃, {attempt + 1}회 시도): {url} - {type(e).__name__}: {e}")
+            return f"❌ 수집 실패: {type(e).__name__}: {e}"
+        except Exception as e:
+            log_error(f"⚠️ 본문 수집 실패(기타 예외): {url} - {type(e).__name__}: {e}")
+            return f"❌ 수집 실패: {type(e).__name__}: {e}"
 
 
 def main():
@@ -69,7 +105,10 @@ def main():
     for idx, body in bodies.items():
         df.at[idx, "본문"] = body
 
-    log_info(f"✅ 본문 수집 완료: {len(bodies)}건")
+    fail_count = sum(1 for b in bodies.values() if str(b).startswith("❌"))
+    if fail_count:
+        log_error(f"⚠️ 본문 수집 실패 {fail_count}/{len(bodies)}건 — 원인별 상세는 위 로그 참고")
+    log_info(f"✅ 본문 수집 완료: {len(bodies)}건 (실패 {fail_count}건)")
 
     # ── 3. Google Sheets 업로드: GPT 추천분만 ──────
     sheet_id = os.getenv("SHEET_ID")

@@ -110,6 +110,7 @@ def summarize_selected_articles(df, content_col="본문", selected_col="최종�
         (df[selected_col] == "V")
         & (df[summary_col].fillna("") == "")
         & (df[content_col].fillna("") != "")
+        & (~df[content_col].fillna("").str.startswith("❌"))  # 본문 수집 실패분은 GPT 호출 낭비 방지
     ]
     log_info(f"총 {len(targets)}개의 중요 기사 요약을 시작합니다.")
 
