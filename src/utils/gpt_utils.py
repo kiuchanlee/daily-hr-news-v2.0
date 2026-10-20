@@ -358,9 +358,31 @@ def deduplicate_articles(df: pd.DataFrame) -> pd.DataFrame:
     # 1단계: TF-IDF — 글자 유사 중복 빠르게 제거 (무료)
     df_work = df.copy().reset_index(drop=True)
     tfidf_clusters = cluster_by_tfidf(df_work, threshold=0.5)
-    representatives = [choose_representative(c, df_work) for c in tfidf_clusters]
+
+    representatives = []
+    merged_logs = []
+    for cluster in tfidf_clusters:
+        rep = choose_representative(cluster, df_work)
+        representatives.append(rep)
+        if len(cluster) > 1:
+            removed = [i for i in cluster if df_work.iloc[i].get("URL") != rep.get("URL")]
+            if removed:
+                merged_logs.append((rep, removed))
+
+    # 병합 상세 로그 (2026-10-20): char n-gram 유사도는 "OO손보 조직개편" vs "XX손보
+    # 조직개편"처럼 회사명만 다르고 문장 구조가 같은 템플릿형 헤드라인을 같은 기사로
+    # 오판할 위험이 있다. 어떤 기사들이 왜 하나로 묶였는지(대표/제거 기사 제목·매체명)
+    # 눈으로 바로 검증할 수 있게 남긴다 — 서로 다른 회사 기사가 섞여 있으면 오탐 신호.
+    if merged_logs:
+        log_info(f"  ① TF-IDF 병합 상세 ({len(merged_logs)}개 클러스터):")
+        for rep, removed in merged_logs:
+            log_info(f"    ↳ 대표 유지: [{rep.get('매체명','')}] {str(rep.get('헤드라인',''))[:40]}")
+            for i in removed:
+                row = df_work.iloc[i]
+                log_info(f"       제거됨: [{row.get('매체명','')}] {str(row.get('헤드라인',''))[:40]}")
+
     df_pass1 = pd.DataFrame(representatives).reset_index(drop=True)
-    log_info(f"  ① TF-IDF 후: {len(df_pass1)}건 (제거: {len(df_work) - len(df_pass1)}건)")
+    log_info(f"  ① TF-IDF 후: {len(df_work)}건 → {len(df_pass1)}건 (제거: {len(df_work) - len(df_pass1)}건)")
 
     # 2단계: GPT-4o-mini — 의미 기반 중복 제거
     # 방첩사 10건, 삼성 AI 6건처럼 표현이 달라도 같은 사건이면 묶음
