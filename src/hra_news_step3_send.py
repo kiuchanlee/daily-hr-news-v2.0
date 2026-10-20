@@ -14,6 +14,7 @@
 import argparse
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from utils.logger import log_info, log_error
@@ -31,6 +32,7 @@ from utils.email_utils import build_email_body, get_market_groups, send_html_ema
 from utils.feedback_archiver import (archive_daily_selection, update_fewshot_examples,
                                       log_selection_quality, archive_user_exclusions,
                                       update_keyword_approvals)
+from hra_news_step2 import get_naver_news_body, BODY_FETCH_WORKERS
 
 
 def build_smtp_config_from_env() -> dict:
@@ -77,6 +79,31 @@ def main():
 
     selected_count = (df["최종선택"].astype(str).str.strip() == "V").sum()
     log_info(f"✅ 최종선택(V) 상태: {selected_count}건")
+
+    # ── 1.2 본문 재수집 (Job1에서 실패/누락된 것만) ──────────────────
+    # Job1(수집)과 Job2(발송)는 별도 트리거라, Job1에서 네트워크 문제로 본문 수집에
+    # 실패해도 사람이 승인만 하면 그대로 발송 단계로 넘어온다. 예전엔 이런 건이 섞여
+    # 있으면 요약도 비고 사람이 Job1을 다시 돌려야 했음(2026-10-20 사용자 지적). 발송
+    # 직전에 실패/누락분만 한 번 더 시도해 그 수고를 줄인다 — 그래도 실패하면 해당
+    # 건만 요약 생략(summarize_selected_articles가 "❌" 본문을 걸러냄)하고 계속 진행.
+    if "본문" in df.columns and not args.dry_run:
+        sel_mask = df["최종선택"].astype(str).str.strip() == "V"
+        body_series = df["본문"].fillna("").astype(str)
+        retry_mask = sel_mask & ((body_series == "") | body_series.str.startswith("❌"))
+        retry_idx = df.index[retry_mask].tolist()
+        if retry_idx:
+            log_info(f"🔁 본문 재수집 시도: {len(retry_idx)}건 (Job1에서 실패/누락된 본문)")
+            with ThreadPoolExecutor(max_workers=BODY_FETCH_WORKERS) as executor:
+                results = list(executor.map(lambda i: get_naver_news_body(str(df.at[i, "URL"])), retry_idx))
+            recovered = 0
+            for idx, body in zip(retry_idx, results):
+                df.at[idx, "본문"] = body
+                if not body.startswith("❌"):
+                    recovered += 1
+            log_info(f"🔁 본문 재수집 완료: {recovered}/{len(retry_idx)}건 복구"
+                     + (f" (나머지 {len(retry_idx) - recovered}건은 여전히 실패 — 요약 생략)"
+                        if recovered < len(retry_idx) else ""))
+            write_sheet_from_dataframe(df, SHEET_ID, SHEET_RAW)
 
     # ── 1.5 최종 결정(사람이 확정한 선택/제외) 사유 분석 — 이유가 비어있는 행만 채움 ──
     if not args.dry_run:
