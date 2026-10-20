@@ -7,6 +7,7 @@
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import pandas as pd
 import requests
@@ -27,6 +28,13 @@ from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst, clean_cel
 # 실패 처리되던 것을 완화.
 BODY_FETCH_RETRIES = 2
 BODY_FETCH_TIMEOUT = (5, 15)  # (connect, read) — 네이버 응답이 느려질 때 read 쪽에 더 여유를 둠
+
+# 본문 수집 동시 처리 개수. 2026-10-20: 이 루프가 원래 순차 처리였는데, 재시도 로직
+# 추가(최대 3회 시도 × 최대 20초) 후 실패율이 높은 날(50%대)엔 Job1 전체가 10분→40분
+# 으로 느려짐 — 실패한 URL 하나하나가 순서대로 최대 66초씩 걸려 누적된 것. 네이버
+# 뉴스 검색 API(Step0)와 달리 이 엔드포인트는 호출량 제한 공지가 없어 Step0과 동일한
+# 동시성(8)으로 병렬화.
+BODY_FETCH_WORKERS = int(os.getenv("BODY_FETCH_WORKERS") or "8")
 
 
 def get_naver_news_body(url: str) -> str:
@@ -98,9 +106,16 @@ def main():
     log_info(f"🔎 본문 수집 대상: GPT 추천분 {selected_count}건 / 전체 후보 {len(df)}건 "
              f"(제외분 {len(df) - selected_count}건은 크롤링하지 않음)")
 
+    selected_rows = list(df[selected_mask].iterrows())
+
+    def _fetch_one(item):
+        idx, row = item
+        return idx, get_naver_news_body(str(row["URL"]))
+
     bodies = {}
-    for idx, row in tqdm(df[selected_mask].iterrows(), total=selected_count, desc="본문 수집"):
-        bodies[idx] = get_naver_news_body(str(row["URL"]))
+    with ThreadPoolExecutor(max_workers=BODY_FETCH_WORKERS) as executor:
+        for idx, body in tqdm(executor.map(_fetch_one, selected_rows), total=selected_count, desc="본문 수집"):
+            bodies[idx] = body
 
     for idx, body in bodies.items():
         df.at[idx, "본문"] = body
