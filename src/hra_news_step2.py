@@ -44,7 +44,19 @@ def get_naver_news_body(url: str) -> str:
     상태코드 / 예외 종류 / 셀렉터 불일치)을 구분해 로그로 남긴다 — 이전에는 원인
     구분 없이 예외 메시지만 셀에 저장돼 운영 중 원인 파악이 불가능했음.
     """
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    # 2026-10-21: 기존 User-Agent가 "...AppleWebKit/537.36"에서 끊겨 있었음 — 실제 브라우저라면
+    # 뒤에 "(KHTML, like Gecko) Chrome/<버전> Safari/537.36"가 더 붙는데 이게 빠진 불완전한
+    # 문자열이었고, Accept/Accept-Language 등 다른 헤더도 전혀 없어 봇으로 식별되기 쉬운
+    # 요청 형태였음(실측 실패율 50%대, 전부 ReadTimeout — 서버가 응답을 끊는 게 아니라
+    # 아예 안 주는 패턴). 원인을 완전히 없앤다는 보장은 없지만, 완전한 UA와 일반 브라우저가
+    # 보내는 기본 헤더를 갖춰 최소한의 봇 시그니처는 없애둔다.
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": "https://search.naver.com/",
+    }
     for attempt in range(BODY_FETCH_RETRIES + 1):
         is_last_attempt = attempt == BODY_FETCH_RETRIES
         try:
