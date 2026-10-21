@@ -241,6 +241,25 @@ function formatDateCell_(v) {
 }
 
 /** 후보 기사 목록을 읽어온다 (헤더가 3행 → 4행부터 데이터). */
+// src/utils/pipeline_config.py의 NEWS_CATEGORIES / categorize_article를 그대로 이식한 것.
+// 발송 메일의 기사 정렬 순서(Step3)와 승인 화면의 정렬 순서를 일치시키기 위함
+// (2026-10-21) — 저쪽 규칙이 바뀌면 여기도 같이 바꿔야 함.
+const NEWS_CATEGORIES_ = [
+  { re: /국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법/, order: 0 },
+  { re: /삼성/, order: 2 },
+  { re: /은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사/, order: 1 },
+  { re: /현대차|현대그룹|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계/, order: 3 },
+];
+const NEWS_CATEGORY_FALLBACK_ORDER_ = 4;
+
+function categorizeArticle_(headline, reason) {
+  const text = String(headline || '') + ' ' + String(reason || '');
+  for (let i = 0; i < NEWS_CATEGORIES_.length; i++) {
+    if (NEWS_CATEGORIES_[i].re.test(text)) return NEWS_CATEGORIES_[i].order;
+  }
+  return NEWS_CATEGORY_FALLBACK_ORDER_;
+}
+
 function readCandidates_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_RAW);
@@ -260,6 +279,7 @@ function readCandidates_() {
     reason: headers.indexOf('선정이유'),
     userExcludeReason: headers.indexOf(USER_EXCLUDE_REASON_COL_),  // 없는(구버전) Sheet면 -1
     priority: headers.indexOf('우선순위'),  // GPT 2차 랭킹 (없는 구버전 Sheet면 -1)
+    body: headers.indexOf('본문'),  // 본문 수집 성공 여부 표시용 (없는 구버전 Sheet면 -1)
   };
 
   const rows = values.map((row, i) => ({
@@ -273,13 +293,23 @@ function readCandidates_() {
     reason: row[col.reason],
     userExcludeReason: col.userExcludeReason >= 0 ? String(row[col.userExcludeReason] || '') : '',
     priority: col.priority >= 0 ? parseInt(String(row[col.priority] || '').trim(), 10) || 0 : 0,  // 0 = 순위 없음
+    // 본문 미수집(네이버 수집 실패/누락) 여부 — 2026-10-21: 수집 실패가 늘면서 승인 후에야
+    // 본문이 비어있다는 걸 알게 되는 경우가 잦아져, 승인 화면에서 미리 보여주기 위함
+    hasBody: col.body >= 0 ? (function (v) { v = String(v || '').trim(); return v !== '' && v.indexOf('❌') !== 0; })(row[col.body]) : true,
   }));
 
-  // 정렬: 선택된(V) 것 먼저 → 그 안에서 우선순위(1이 맨 위, 순위 없으면 뒤로) → 원래 순서 유지
+  // 정렬: 선택된(V) 것 먼저. 그 안에서는 발송 메일과 동일한 순서(카테고리: 정치/정부 →
+  // 금융권 → 삼성 → 타대기업 → 기타)로 — 승인 화면에서 보고 고른 순서와 실제 메일에
+  // 실리는 순서가 달랐던 문제(2026-10-21 사용자 지적) 해결. 미선택 항목은 기존처럼
+  // GPT 우선순위로 정렬해 검토 우선순위 힌트를 유지.
   const sorted = rows
-    .map((r, i) => ({ r, i }))
+    .map((r, i) => ({ r, i, cat: categorizeArticle_(r.headline, r.reason) }))
     .sort((a, b) => {
       if (a.r.selected !== b.r.selected) return a.r.selected ? -1 : 1;
+      if (a.r.selected) {
+        if (a.cat !== b.cat) return a.cat - b.cat;
+        return a.i - b.i;  // 동일 카테고리 내에서는 원래 순서 유지 (발송 메일과 동일한 안정 정렬)
+      }
       const pa = a.r.priority || 9999, pb = b.r.priority || 9999;  // 순위 없음은 맨 뒤
       if (pa !== pb) return pa - pb;
       return a.i - b.i;
@@ -410,7 +440,7 @@ function doGet(e) {
       <input type="checkbox" name="sel" value="${r.sheetRow}" ${r.selected ? 'checked' : ''}>
       <div class="card-body">
         <div class="headlineRow">
-          <div class="headline">${r.priority ? `<span class="prioBadge">TOP ${r.priority}</span> ` : ''}${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
+          <div class="headline">${r.priority ? `<span class="prioBadge">TOP ${r.priority}</span> ` : ''}${(r.selected && !r.hasBody) ? `<span class="warnBadge">⚠️ 본문 미수집</span> ` : ''}${r.displayNumber}. ${escapeHtml_(r.headline)}</div>
           <div class="meta">
             <div class="metaSource">${escapeHtml_(r.source)}</div>
             <div class="metaDate">${escapeHtml_(r.date)}</div>
