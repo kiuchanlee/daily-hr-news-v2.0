@@ -18,7 +18,7 @@ from utils.file_manager import get_today_folder, get_today_filename
 from utils.google_sheet_utils import upload_to_google_sheet, replace_today_and_append
 from utils.pipeline_config import (SHEET_RAW, SHEET_EXCLUDED, now_kst, clean_cell,
                                     EXCLUDED_HEADER, EXCLUDED_KIND_COL, EXCLUDED_KIND_GPT,
-                                    KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER)
+                                    KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER, get_keyword_category)
 
 # 본문 요청 실패 시 재시도 횟수. 2026-10-18 로그 확인 결과 실패의 대부분이
 # requests/urllib3의 연결 계열 예외(ConnectionError/Timeout, 메시지가
@@ -197,7 +197,9 @@ def main():
                         if "GPT추천" in g.columns else 0
                     # 최종승인수는 이 시점에 알 수 없음 — Job2가 승인 확정 후 채운다
                     # (feedback_archiver.update_keyword_approvals)
-                    perf_rows.append([today_str, kw, str(len(g)), str(gpt_count), ""])
+                    # 카테고리(2026-11-09): 노사/인사발령 등 주제별 비중을 시트에서 바로 집계할 수
+                    # 있도록 pipeline_config.KEYWORD_CATEGORIES 기준 분류를 같이 기록.
+                    perf_rows.append([today_str, kw, str(len(g)), str(gpt_count), "", get_keyword_category(kw)])
                 if perf_rows:
                     replace_today_and_append(sheet_id, KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER,
                                               today_str, perf_rows, retention_days=60)

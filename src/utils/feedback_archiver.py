@@ -428,8 +428,10 @@ def update_keyword_approvals(df, keyword_col="키워드", selected_col="최종�
     updated = []
     for r in today_rows:
         kw = clean_cell(r[1])
+        # r[5](카테고리)는 2026-11-09 추가 — 구버전 행(그 전날 수집분)엔 없을 수 있어 len 체크.
+        category = clean_cell(r[5]) if len(r) > 5 else ""
         updated.append([today_str, kw, clean_cell(r[2]), clean_cell(r[3]),
-                        str(approved_by_kw.get(kw, 0))])
+                        str(approved_by_kw.get(kw, 0)), category])
 
     try:
         replace_today_and_append(SHEET_ID, KEYWORD_PERF_SHEET, KEYWORD_PERF_HEADER,

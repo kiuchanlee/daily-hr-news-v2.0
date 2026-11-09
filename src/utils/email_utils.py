@@ -266,9 +266,21 @@ def build_email_body(formatted_date: str, news_items: list, market_groups: dict,
     </table>"""
 
 
-def get_formatted_date_for_tomorrow() -> tuple[str, str]:
-    """GAS 원본과 동일하게 '내일(발송 대상일)' 날짜를 제목/헤더에 사용."""
+def get_formatted_date_for_tomorrow(override_date: str | None = None) -> tuple[str, str]:
+    """GAS 원본과 동일하게 '내일(발송 대상일)' 날짜를 제목/헤더에 사용.
+
+    override_date: "YYYY-MM-DD" 형식이면 그 날짜를 발송 대상일로 대신 사용한다
+    (2026-11-09 추가). 작업이 늦어져 당일에 발송하게 되는 경우, 자동 계산되는 "내일"
+    날짜가 실제 발송 대상일과 안 맞아 승인 화면에서 수동으로 고를 수 있게 한 것 —
+    이 날짜는 이메일 제목/헤더 표시에만 쓰이고, 발송이력/중복발송가드/아카이브 등
+    내부 기록은 영향받지 않는다(그쪽은 지금처럼 실제 실행일 기준 그대로).
+    형식이 안 맞거나 비어있으면 조용히 기존 기본값(내일)으로 폴백한다."""
     target = now_kst() + timedelta(days=1)
+    if override_date:
+        try:
+            target = datetime.strptime(override_date.strip(), "%Y-%m-%d")
+        except ValueError:
+            log_error(f"⚠️ target_date 형식 오류({override_date}) — 기본값(내일)으로 진행")
     day_kor = _day_kor(target)
     formatted = f"{target.month}월 {target.day}일 ({day_kor})"
     subject = f"[{target.month}/{target.day}({day_kor})] HR 소식 및 금융시장 동향"

@@ -50,6 +50,8 @@ def main():
     parser = argparse.ArgumentParser(description="HR 뉴스 발송 파이프라인 (Sheet → 요약 → 발송)")
     parser.add_argument("--dry-run", action="store_true", help="이메일 실제 발송 없이 미리보기만")
     parser.add_argument("--force", action="store_true", help="오늘 이미 발송 기록이 있어도 강제로 다시 발송")
+    parser.add_argument("--target-date", default="", help="이메일 제목/헤더에 쓸 발송 대상일(YYYY-MM-DD). "
+                         "비우면 기존처럼 '내일' 자동 계산. 발송이력 등 내부 기록엔 영향 없음(표시용).")
     args = parser.parse_args()
 
     log_info("=" * 50)
@@ -152,7 +154,7 @@ def main():
         inline_images = get_chart_inline_images()
 
     # ── 6. 이메일 조립 + 발송 ──
-    formatted_date, subject = get_formatted_date_for_tomorrow()
+    formatted_date, subject = get_formatted_date_for_tomorrow(args.target_date or None)
     # 수신자는 '수신자' 탭(웹앱에서 관리)을 우선하고, 없으면 EMAIL_RECIPIENTS로 폴백
     recipients = read_enabled_recipients(SHEET_ID, EMAIL_RECIPIENTS, kind="newsletter")
     if TEST_MODE:

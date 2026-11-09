@@ -414,6 +414,13 @@ function doGet(e) {
   checkApprovalToken_(e);
   const { rows } = readCandidates_();
   const todayLabel = todayLabelKor_();
+  // 발송 대상일 기본값(2026-11-09 추가): 평소엔 "내일" 날짜로 메일이 나가는 게 맞지만, 작업이
+  // 늦어져 당일에 승인/발송하게 되면 이 기본값이 틀어진다 — 그래서 기본은 내일로 채워두되
+  // 승인 화면에서 직접 바꿀 수 있게 날짜 입력을 둔다. 이메일 제목/헤더 표시에만 쓰이고
+  // 발송이력 등 내부 기록은 영향받지 않음(step3_send.py get_formatted_date_for_tomorrow 참고).
+  const tomorrowIso = Utilities.formatDate(
+    new Date(Date.now() + 24 * 60 * 60 * 1000), Session.getScriptTimeZone(), 'yyyy-MM-dd'
+  );
   const recipients = readRecipients_();
   const recipNotifyCount = recipients.filter(function (r) { return r.notify; }).length;
   const recipNewsCount = recipients.filter(function (r) { return r.newsletter; }).length;
@@ -527,6 +534,8 @@ function doGet(e) {
                      padding:5px 9px; border-radius:6px; white-space:nowrap; }
         .inlineBtn:disabled { opacity:0.5; }
         .inlineBtnPrimary { background:#2F5597; color:#fff; }
+        .dateInput { border:1px solid #C7CEDB; border-radius:6px; padding:5px 8px; font-size:13px;
+                     color:#0A1F44; font-family:inherit; }
         .card { display:flex; gap:10px; align-items:flex-start; background:#fff; border:1px solid #DCE1EC;
                 border-radius:8px; padding:14px; margin-bottom:10px; max-width:100%; }
         .card input { margin-top:4px; width:22px; height:22px; flex-shrink:0; }
@@ -611,6 +620,13 @@ function doGet(e) {
           </span>
         </div>
         <div class="statusSub" id="sendSub"></div>
+        <div class="statusRow">
+          <span>발송 대상일</span>
+          <span class="statusRight">
+            <input type="date" id="targetDateInput" class="dateInput" value="${tomorrowIso}">
+          </span>
+        </div>
+        <div class="statusSub">보통은 그대로 두세요(다음날 날짜). 작업이 늦어져 당일에 승인·발송할 때만 바꾸세요.</div>
       </div>
 
       <div class="selectBar" id="selectBar">
@@ -847,6 +863,7 @@ function doGet(e) {
           document.getElementById('status').innerText = '처리 중입니다...';
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
           const exclusionReasons = collectExclusionReasons();
+          const targetDate = document.getElementById('targetDateInput').value;
           google.script.run
             .withSuccessHandler(function(res) {
               setApproveButtonsDisabled(false);
@@ -862,7 +879,7 @@ function doGet(e) {
               setApproveButtonsDisabled(false);
               document.getElementById('status').innerText = '❌ 오류: ' + err.message;
             })
-            .approveSelection(selected, exclusionReasons);
+            .approveSelection(selected, exclusionReasons, targetDate);
         }
       </script>
     </body>
@@ -906,7 +923,7 @@ function rerunCollectAction() {
 /** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거.
  *  exclusionReasons: {sheetRow: "사유텍스트"} — 체크 해제한 항목 중 사용자가 선택적으로
  *  입력한 제외 사유. "사용자제외사유" 컬럼이 없는 구버전 Sheet에서는 조용히 건너뛴다. */
-function approveSelection(selectedRows, exclusionReasons) {
+function approveSelection(selectedRows, exclusionReasons, targetDate) {
   try {
     const rowsSet = new Set((selectedRows || []).map(Number));
     exclusionReasons = exclusionReasons || {};
@@ -932,7 +949,11 @@ function approveSelection(selectedRows, exclusionReasons) {
     // "승인 및 발송"은 사람이 직접 누르는 명시적 행동이므로, 오늘 이미 발송했더라도
     // 항상 강제로 재발송한다 (force: true). 자동 18:00 폴백(runSendFallback)은
     // 중복발송 방지를 그대로 유지한다.
-    triggerGithubWorkflow_('send.yml', { dry_run: 'false', force: 'true' });
+    const sendInputs = { dry_run: 'false', force: 'true' };
+    // targetDate(2026-11-09 추가): 승인 화면의 "발송 대상일" 입력값 — 이메일 제목/헤더
+    // 표시에만 쓰인다(step3_send.py --target-date). 비어있으면 Python 쪽 기본값(내일)을 그대로 씀.
+    if (targetDate) sendInputs.target_date = targetDate;
+    triggerGithubWorkflow_('send.yml', sendInputs);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err) };

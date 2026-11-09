@@ -21,6 +21,10 @@ on:
         type: boolean
         required: false
         default: false
+      target_date:
+        description: "이메일 제목/헤더에 쓸 발송 대상일(YYYY-MM-DD). 비우면 '내일' 자동 계산 (작업이 늦어져 당일 발송할 때만 수동 지정)"
+        required: false
+        default: ""
 
 permissions:
   contents: write  # data/fewshot_examples.json 자동 커밋에 필요
@@ -81,6 +85,7 @@ jobs:
           ARGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ "${{ github.event.inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          if [ -n "${{ github.event.inputs.target_date }}" ]; then ARGS="$ARGS --target-date ${{ github.event.inputs.target_date }}"; fi
           python src/hra_news_step3_send.py $ARGS
 
       - name: Commit updated fewshot_examples.json (dry-run/테스트 모드가 아닐 때만)
