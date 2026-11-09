@@ -37,12 +37,16 @@ BODY_FETCH_TIMEOUT = (5, 15)  # (connect, read) — 네이버 응답이 느려�
 BODY_FETCH_WORKERS = int(os.getenv("BODY_FETCH_WORKERS") or "8")
 
 
-def get_naver_news_body(url: str) -> str:
+def get_naver_news_body(url: str, retries: int = BODY_FETCH_RETRIES, timeout=BODY_FETCH_TIMEOUT) -> str:
     """네이버 뉴스 URL에서 본문 텍스트 추출. 실패 시 오류 메시지 반환.
 
     연결/타임아웃 계열 실패는 일시적일 수 있어 짧게 재시도하고, 실패 원인(HTTP
     상태코드 / 예외 종류 / 셀렉터 불일치)을 구분해 로그로 남긴다 — 이전에는 원인
     구분 없이 예외 메시지만 셀에 저장돼 운영 중 원인 파악이 불가능했음.
+
+    retries/timeout(2026-11-09 추가): step3_send.py의 발송 직전 재수집(자가복구)은
+    대상이 수십 건 수준으로 훨씬 적어서(전체 수집 대비), 더 적극적으로 재시도해도
+    전체 소요시간에 영향이 적다 — 거기서는 기본값보다 강하게 호출한다.
     """
     # 2026-10-21: 기존 User-Agent가 "...AppleWebKit/537.36"에서 끊겨 있었음 — 실제 브라우저라면
     # 뒤에 "(KHTML, like Gecko) Chrome/<버전> Safari/537.36"가 더 붙는데 이게 빠진 불완전한
@@ -57,10 +61,10 @@ def get_naver_news_body(url: str) -> str:
         "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
         "Referer": "https://search.naver.com/",
     }
-    for attempt in range(BODY_FETCH_RETRIES + 1):
-        is_last_attempt = attempt == BODY_FETCH_RETRIES
+    for attempt in range(retries + 1):
+        is_last_attempt = attempt == retries
         try:
-            res = requests.get(url, headers=headers, timeout=BODY_FETCH_TIMEOUT)
+            res = requests.get(url, headers=headers, timeout=timeout)
             if res.status_code != 200:
                 if not is_last_attempt:
                     time.sleep(2 * (attempt + 1))

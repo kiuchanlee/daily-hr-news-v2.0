@@ -88,6 +88,11 @@ def main():
     # 있으면 요약도 비고 사람이 Job1을 다시 돌려야 했음(2026-10-20 사용자 지적). 발송
     # 직전에 실패/누락분만 한 번 더 시도해 그 수고를 줄인다 — 그래도 실패하면 해당
     # 건만 요약 생략(summarize_selected_articles가 "❌" 본문을 걸러냄)하고 계속 진행.
+    # 2026-11-09: 이 시점엔 대상이 Job1 전체(수백 건) 대비 훨씬 적어서(보통 수십 건
+    # 이내), 재시도를 더 강하게 해도 전체 소요시간에 영향이 적다 — Job1 기본값(2회,
+    # 5/15초)보다 적극적으로(4회, 5/20초) 시도해 최종 복구율을 높인다.
+    SELF_HEAL_RETRIES = 4
+    SELF_HEAL_TIMEOUT = (5, 20)
     if "본문" in df.columns and not args.dry_run:
         sel_mask = df["최종선택"].astype(str).str.strip() == "V"
         body_series = df["본문"].fillna("").astype(str)
@@ -96,7 +101,9 @@ def main():
         if retry_idx:
             log_info(f"🔁 본문 재수집 시도: {len(retry_idx)}건 (Job1에서 실패/누락된 본문)")
             with ThreadPoolExecutor(max_workers=BODY_FETCH_WORKERS) as executor:
-                results = list(executor.map(lambda i: get_naver_news_body(str(df.at[i, "URL"])), retry_idx))
+                results = list(executor.map(
+                    lambda i: get_naver_news_body(str(df.at[i, "URL"]), retries=SELF_HEAL_RETRIES, timeout=SELF_HEAL_TIMEOUT),
+                    retry_idx))
             recovered = 0
             for idx, body in zip(retry_idx, results):
                 df.at[idx, "본문"] = body

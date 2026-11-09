@@ -34,10 +34,20 @@ def format_date_short(raw_date) -> str:
     return f"{date.month}.{date.day}({_day_kor(date)})"
 
 
-def format_summary_blocks(raw_summary: str) -> str:
-    """요약결과(■로 구분된 3문단)를 '• 소제목' + 들여쓴 부연설명 블록으로 변환."""
+def format_summary_blocks(raw_summary: str, fallback_summary: str = "") -> str:
+    """요약결과(■로 구분된 3문단)를 '• 소제목' + 들여쓴 부연설명 블록으로 변환.
+
+    fallback_summary(2026-11-09 추가): raw_summary가 비어있을 때(본문 수집이 끝내 실패해
+    GPT 요약 자체를 못 돌린 경우) 보여줄 대체 텍스트 — 네이버 검색 API가 제공하는 짧은
+    설명(네이버요약)을 쓴다. 이게 없으면 카드에 헤드라인만 있고 본문이 통째로 빈 채로
+    발송돼 보는 사람이 당황스러워하는 문제가 있었음(2026-11-09 사용자 지적)."""
     if not raw_summary:
-        return ""
+        if not fallback_summary:
+            return ""
+        return f"""
+      <div style="margin-bottom:18px;">
+        <p style="margin:0; font-size:14px; color:{C['textBody']}; line-height:1.6;">{html_lib.escape(fallback_summary)}</p>
+      </div>"""
     chunks = [s.strip() for s in str(raw_summary).split("■") if s.strip()]
     html_parts = []
     for chunk in chunks:
@@ -103,7 +113,7 @@ def build_news_card(item: dict, idx: int) -> str:
               </td>
             </tr>
           </table>
-          {format_summary_blocks(item.get('summary', ''))}
+          {format_summary_blocks(item.get('summary', ''), item.get('shortSummary', ''))}
           <p style="margin:10px 0 0; text-align:right;">
             <a href="{html_lib.escape(str(item.get('url', '')))}" style="font-size:11.5px; color:{C['primary']}; text-decoration:none; font-weight:bold;"> 기사 원문 보기 →</a>
           </p>
