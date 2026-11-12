@@ -280,9 +280,14 @@ function readCandidates_() {
     userExcludeReason: headers.indexOf(USER_EXCLUDE_REASON_COL_),  // 없는(구버전) Sheet면 -1
     priority: headers.indexOf('우선순위'),  // GPT 2차 랭킹 (없는 구버전 Sheet면 -1)
     body: headers.indexOf('본문'),  // 본문 수집 성공 여부 표시용 (없는 구버전 Sheet면 -1)
+    hidden: headers.indexOf('숨김'),  // '추가 수집' 때 체크 해제돼 숨긴 행 (없으면 -1)
   };
 
+  // 2026-11-12: '추가 수집'으로 숨김=Y가 된 행(사람이 체크 해제한 기사)은 화면에 안 보이게 한다.
+  // 시트에서 지우지 않는 이유: Job2의 퓨샷 bad 예시·사용자제외 기록 재료라서. sheetRow는
+  // 원래 행 번호를 유지해야 하므로 map 다음에 filter한다.
   const rows = values.map((row, i) => ({
+    _hidden: col.hidden >= 0 && String(row[col.hidden] || '').trim().toUpperCase() === 'Y',
     sheetRow: RAW_HEADER_ROW + 1 + i,  // approveSelection에서 다시 쓸 때 필요
     headline: row[col.headline],
     summary: row[col.summary],
@@ -296,7 +301,7 @@ function readCandidates_() {
     // 본문 미수집(네이버 수집 실패/누락) 여부 — 2026-10-21: 수집 실패가 늘면서 승인 후에야
     // 본문이 비어있다는 걸 알게 되는 경우가 잦아져, 승인 화면에서 미리 보여주기 위함
     hasBody: col.body >= 0 ? (function (v) { v = String(v || '').trim(); return v !== '' && v.indexOf('❌') !== 0; })(row[col.body]) : true,
-  }));
+  })).filter(r => !r._hidden);
 
   // 정렬: 선택된(V) 것 먼저. 그 안에서는 발송 메일과 동일한 순서(카테고리: 정치/정부 →
   // 금융권 → 삼성 → 타대기업 → 기타)로 — 승인 화면에서 보고 고른 순서와 실제 메일에
@@ -608,6 +613,7 @@ function doGet(e) {
           <span class="statusRight">
             <span id="collectBadge" class="badge badge-unknown">확인 중...</span>
             <button id="rerunBtn" class="inlineBtn" onclick="rerunCollect()">🔄 다시 수집</button>
+            <button id="appendBtn" class="inlineBtn" onclick="appendCollect()">➕ 추가 수집</button>
           </span>
         </div>
         <div class="statusSub" id="collectSub"></div>
@@ -853,6 +859,29 @@ function doGet(e) {
             .rerunCollectAction();
         }
 
+        // 추가 수집 (2026-11-12): 지금 체크된 기사는 유지, 체크 안 된 기사는 숨기고 새 후보로 채움.
+        // ⚠️ 이 스크립트는 바깥 템플릿 리터럴 안에 있으므로 백틱을 쓰지 말 것 (CLAUDE.md 버그 2).
+        function appendCollect() {
+          const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
+          const total = document.querySelectorAll('input[name=sel]').length;
+          const msg = '체크한 ' + selected.length + '건은 그대로 두고, 체크 안 한 ' + (total - selected.length) +
+            '건은 목록에서 빼고 새 기사로 채울까요?\n(수집을 다시 돌리므로 약 10분 걸립니다. 그동안 승인하지 마세요.)';
+          if (!confirm(msg)) return;
+          const exclusionReasons = collectExclusionReasons();
+          document.getElementById('appendBtn').disabled = true;
+          google.script.run
+            .withSuccessHandler(function(res) {
+              document.getElementById('appendBtn').disabled = false;
+              alert(res.ok ? '추가 수집을 시작했습니다. 완료 알림 메일이 오면 이 페이지를 새로고침하세요.' : ('실패: ' + res.error));
+              if (res.ok) pollAfterTrigger();
+            })
+            .withFailureHandler(function(err) {
+              document.getElementById('appendBtn').disabled = false;
+              alert('오류: ' + err.message);
+            })
+            .appendCollectAction(selected, exclusionReasons);
+        }
+
         function setApproveButtonsDisabled(disabled) {
           document.getElementById('submitBtn').disabled = disabled;
           document.getElementById('approveBtnTop').disabled = disabled;
@@ -920,11 +949,24 @@ function rerunCollectAction() {
   }
 }
 
-/** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거.
+/** google.script.run으로 호출 (2026-11-12): 현재 체크 상태를 시트에 저장한 뒤 collect.yml을
+ *  추가 수집 모드(append_mode)로 실행. Python step1/step2가 최종선택=V 행은 유지하고, 나머지는
+ *  숨김=Y로 돌린 뒤 새 후보로 채운다. */
+function appendCollectAction(selectedRows, exclusionReasons) {
+  try {
+    saveSelection_(selectedRows, exclusionReasons);
+    markCollectRun_('manual');
+    triggerGithubWorkflow_('collect.yml', { append_mode: 'true' });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+/** 웹앱 체크 상태(최종선택 V/빈칸)와 선택적 제외사유를 시트에 기록 — 승인·추가수집 공용.
  *  exclusionReasons: {sheetRow: "사유텍스트"} — 체크 해제한 항목 중 사용자가 선택적으로
  *  입력한 제외 사유. "사용자제외사유" 컬럼이 없는 구버전 Sheet에서는 조용히 건너뛴다. */
-function approveSelection(selectedRows, exclusionReasons, targetDate) {
-  try {
+function saveSelection_(selectedRows, exclusionReasons) {
     const rowsSet = new Set((selectedRows || []).map(Number));
     exclusionReasons = exclusionReasons || {};
 
@@ -945,6 +987,12 @@ function approveSelection(selectedRows, exclusionReasons, targetDate) {
     if (userExcludeReasonCol === 0 && Object.keys(exclusionReasons).length > 0) {
       Logger.log(`⚠️ '${USER_EXCLUDE_REASON_COL_}' 컬럼이 Sheet에 없어 제외사유 ${Object.keys(exclusionReasons).length}건을 저장하지 못했습니다. 헤더에 열을 추가하세요.`);
     }
+}
+
+/** google.script.run으로 호출: 체크된 행을 Sheet에 반영하고 send.yml 트리거. */
+function approveSelection(selectedRows, exclusionReasons, targetDate) {
+  try {
+    saveSelection_(selectedRows, exclusionReasons);
 
     // "승인 및 발송"은 사람이 직접 누르는 명시적 행동이므로, 오늘 이미 발송했더라도
     // 항상 강제로 재발송한다 (force: true). 자동 18:00 폴백(runSendFallback)은

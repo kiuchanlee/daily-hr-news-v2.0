@@ -74,6 +74,9 @@ def search_naver_news_single(query, client_id, client_secret, start_date, displa
                 "검색어": query,
                 "제목": html.unescape(item['title'].replace('<b>', '').replace('</b>', '')),
                 "URL": item['link'],
+                # 원문URL(2026-11-12): 네이버 본문 수집이 막힐 때(Actions 러너 IP 대상 ReadTimeout)
+                # 언론사 원문 페이지에서 본문을 대신 가져오기 위해 보존 — step2 폴백에서 사용
+                "원문URL": item.get('originallink', '') or '',
                 "네이버요약": html.unescape(item['description'].replace('<b>', '').replace('</b>', '')),
                 "날짜": pub_date.strftime("%Y-%m-%d"),
                 "매체명": press_domain  # Step 1 매핑용 도메인 저장
@@ -242,7 +245,8 @@ def main():
             "헤드라인": final_df["제목"],
             "네이버요약": final_df["네이버요약"],
             "매체명": final_df["매체명"],
-            "URL": final_df["URL"]
+            "URL": final_df["URL"],
+            "원문URL": final_df["원문URL"] if "원문URL" in final_df.columns else "",
         })
         df_out["row_id"] = df_out.index
         df_out.to_csv(output_file, index=False, encoding="utf-8-sig")

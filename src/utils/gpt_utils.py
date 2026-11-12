@@ -469,6 +469,62 @@ def _load_extra_fewshot_examples(today_headlines: List[str] | None = None) -> tu
 # 선별 우선순위 + 화이트리스트 + 좋은/나쁜 예시
 # (하드코딩된 기본 예시 + 매일 자동 누적되는 예시를 합쳐서 사용)
 # ─────────────────────────────────────────────
+# ─────────────────────────────────────────────
+# 선별 기준 (2026-11-12 재설계: "GPT는 분류만, 포함/제외 결정은 코드 규칙")
+#
+# 배경: 2026-11-12 운영 데이터(GPT 추천 37건 → 사람 최종승인 7건, 정밀도 19%)에서
+# 지자체·공공기관·행사·상생·사설처럼 프롬프트에 이미 "제외"라고 적혀 있던 유형이 대거
+# 선택됐고, 37건 중 32건이 확신도 "상"이었다. 원인은 (1) user 프롬프트의 "건수 제한 없이
+# 모두 선택, 관련 기사를 놓치지 마세요"가 system 프롬프트의 "애매하면 제외"를 압도했고
+# (2) "선택할지"를 한 줄로 답하게 하니 먼저 고르고 이유를 끼워 맞추는 패턴이 됐기 때문.
+# → GPT에게는 주체/주제/형식/관련도 4개 축으로 분류만 시키고, 포함 여부는 아래
+#   _decide_selection()이 결정론적으로 정한다. 기준을 바꾸고 싶으면 이 블록만 고치면 된다.
+# ─────────────────────────────────────────────
+SCOPE_GROUPS_TEXT = "삼성·SK·현대차·LG·롯데·한화·GS·HD현대·신세계·CJ"
+
+SUBJECT_LABELS = {
+    "A": "범위 내 기업 (10대 그룹 계열사 / 민간 금융사: 은행·보험·증권·카드·금융지주·캐피탈 / 글로벌 빅테크)",
+    "B": "정부·국회·법원·노동위원회·노사단체·경제단체 (민간 기업에 적용되는 법·판결·지침·정책의 주체)",
+    "C": "공공기관·지자체·군·경찰·공기업·국책은행 자체의 일",
+    "D": "그 외 기업(중소·중견·10대 그룹 밖 대기업·해외 일반기업)·개인",
+}
+TOPIC_LABELS = {
+    "T1": "노동법·판례·행정해석 (기업에 적용되는 법 개정·입법·판결·고용노동부 지침)",
+    "T2": "인사제도 (평가·보상·성과급·승진·직급·근무제도·정년·복리후생 제도 변화)",
+    "T3": "임원인사·조직개편·지배구조 (임원 선임·인사발령·조직 신설/통폐합·CEO 승계 절차)",
+    "T4": "노사·임단협·채용동향 (임금교섭·파업·노조·희망퇴직·채용 규모/방식 변화)",
+    "T5": "AX·일하는 방식 변화 (AI 전환에 따른 업무방식·조직운영·인력 운용 변화)",
+    "X":  "해당 없음 (HR이 기사의 핵심이 아님 — 실적·투자·M&A·기술·제품·사고·상생·사회공헌 등)",
+}
+FORMAT_LABELS = {
+    "F1": "사실 보도",
+    "F2": "사설·칼럼·기고·전문가 제언",
+    "F3": "인터뷰·인물 소개",
+    "F4": "행사·포럼·교육 수료·공모·모집·수상·홍보성 보도자료",
+}
+
+# 관련도 점수 기준 (포함 임계값은 SELECT_MIN_SCORE, 하한 보충 대상은 RESERVE_MIN_SCORE)
+SELECT_MIN_SCORE = 4
+RESERVE_MIN_SCORE = 3
+
+# 하한 보충·대체 수집 후보 표시. step1이 예비순위를 매기고 step2가 본문 실패분 대체에 쓴다.
+RESERVE_FLAG_COL = "보충후보"
+RESERVE_RANK_COL = "예비순위"
+CLASS_COL = "분류"
+SCORE_COL = "관련도"
+
+# 오피니언 사전 제외 (GPT 호출 전, 결정론적):
+# - 네이버 뉴스 URL의 sid=110은 '오피니언' 섹션 (2026-11-12 실데이터: 한겨레 사설이 sid=110)
+# - 제목 말머리 [사설]/[칼럼]/[기고]/[시론]/[기자수첩] 등
+OPINION_SID_RE = re.compile(r"[?&]sid=110\b")
+OPINION_TITLE_RE = re.compile(
+    r"^\s*[\[【<〈(]\s*(사설|칼럼|기고|시론|논단|데스크|기자수첩|오피니언|기자의 눈|특파원 칼럼|만물상|횡설수설|여적|천자칼럼|필동정담)")
+
+
+def is_opinion_article(headline: str, url: str) -> bool:
+    return bool(OPINION_SID_RE.search(str(url or "")) or OPINION_TITLE_RE.search(str(headline or "")))
+
+
 def _build_fewshot_prompt(today_headlines: List[str] | None = None) -> str:
     extra_good, extra_bad = _load_extra_fewshot_examples(today_headlines)
     if extra_good or extra_bad:
@@ -481,138 +537,193 @@ def _build_fewshot_prompt(today_headlines: List[str] | None = None) -> str:
     bad_examples = "\n".join(
         [f'  - 제목: "{h}"\n    → 제외 이유: {r}' for h, r in FEW_SHOT_BAD + extra_bad]
     )
+    subjects = "\n".join(f"  {k}: {v}" for k, v in SUBJECT_LABELS.items())
+    topics = "\n".join(f"  {k}: {v}" for k, v in TOPIC_LABELS.items())
+    formats = "\n".join(f"  {k}: {v}" for k, v in FORMAT_LABELS.items())
     return f"""당신은 삼성화재 HR Analytics Center의 수석 HR 애널리스트입니다.
-매일 아침 임원진에게 보고할 핵심 HR 뉴스를 선별하는 것이 당신의 역할입니다.
+독자는 금융권·대기업의 HR 실무자입니다. 각 기사를 아래 4개 축으로 '분류'만 하세요.
+포함/제외 결정은 당신이 하지 않습니다 — 분류가 정확할수록 좋은 뉴스레터가 됩니다.
 
-[포함 기준 — 아래 중 하나에 명확히 해당해야 선별]
-A. 기업에 직접 적용되는 노동·고용 정책·법안 변화 (근로기준법, 최저임금, 고용보험 등)
-B. 금융사·보험사·금융지주·은행·증권의 인사·조직·제도 개편
-C. 재계 상위 10대 그룹(삼성·SK·현대차·LG·롯데·한화·GS·현대중공업·신세계·CJ)의
-   인사·조직·보상·노사 변화
-D. 글로벌 테크기업(오픈AI·구글·MS·애플·메타·아마존 등)의 조직·인재 전략 변화
-E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 무관, 업계 전체 변화)
+[축1] 주체 — 기사에서 '변화를 만든 주체'가 누구인가 (언급만 된 회사가 아님)
+{subjects}
+  · 10대 그룹 = {SCOPE_GROUPS_TEXT} (계열사 포함). 그 밖의 기업은 업종·규모 무관 D.
+  · 해외 일반기업(항공사·제조사 등)은 D, 글로벌 빅테크(오픈AI·구글·MS·애플·메타·아마존·엔비디아·앤스로픽)는 A.
 
-[핵심 판단 규칙 — 반드시 지킬 것]
-1. 기사의 '핵심 주제'가 인사·조직·노사·채용·보상·HR이어야 함.
-   기사에 인사 관련 단어가 곁가지로 한두 번 나온다고 선별하면 안 됨.
-2. 다음은 HR이 핵심이 아니므로 제외:
-   - 과징금·제재·소송 등 법적 분쟁 (인사 영향을 '추론'할 수 있어도 제외)
-   - 주가·증시·시가총액 변동 기사 (노사 이슈가 곁가지로 언급돼도 제외)
-   - 안전기술·제품·설비 도입 (전담조직 언급이 곁가지면 제외)
-   - 협력사 상생·사회공헌 발표 (조직 개편이 핵심이 아니면 제외)
-   - 단순 재무·지분 투자 발표 (단, AI 인재·기술 확보가 목적인 투자는 포함)
-   - 행사·포럼·챌린지·공모전 개최/참가자 모집 안내
-3. A~E에 '명확히' 해당하지 않으면 제외. 애매하면 제외.
-   인사·조직 변화가 기사의 중심이라고 확신할 때만 선택.
-4. [예외] 대기업의 대규모 사업 확장·투자 기사라도, 대량 채용·인재 확보·
-   인력 수요 변화가 핵심 내용이면 포함. (단, 칼럼·사설·기고체 기사는 형식 기준에 따라 제외)
+[축2] 주제 — 기사의 '핵심'이 무엇인가. 곁가지로 HR 단어가 나오는 것은 X.
+{topics}
+  · 실적 기사에 "조직개편 시행" 한 줄, 투자 기사에 "인재 양성" 한 줄 → X
+  · 과징금·제재·소송·사고(중대재해 '발생' 보도 자체)·주가·M&A·기술 협력 → X
 
-[기업 범위 기준]
-- 대기업 = 재계 상위 10대 그룹사. 중소·중견기업 단순 조직개편은 제외
-- 군·지자체·공공기관 조직개편은 항상 제외 (민간 HR과 무관)
-- 금융·보험과 무관한 산업(제약·식음료 등) 개별 기업은 우선순위 낮음
+[축3] 형식
+{formats}
 
-[기사 형식 기준]
-- 칼럼·기고·사설 등 '~해야 한다'식 주장·제언성 외부 원고는 제외 (사실 보도만 채택)
-- 증권사 리포트 기반 투자추천·종목분석·업종전망 기사는 제외
+[축4] 관련도 (금융권·대기업 HR 실무자가 '꼭 알아야 하는가', 1~5)
+  5: 범위 내 주체의 확정된 인사·제도·노사 결정, 또는 기업에 바로 적용되는 법·판결·지침의 확정
+  4: 범위 내 주체의 구체적 HR 움직임(추진·검토·협상 진행), 실무 시사점이 분명함
+  3: HR 관련성은 있으나 동향·전망·논의 수준이거나 시사점이 간접적
+  2: HR이 곁가지
+  1: 무관
 
-[선별 예시 ✅]
+[민간적용] 주체가 B(정부 등)일 때만 의미: 그 법·판결·정책이 민간 기업의 인사·노무에 '직접' 적용되면 true.
+  공무원·군·공공기관 대상이거나, 정부 내부 예산·조직·인력 이야기면 false.
+
+[판단의 결을 보여주는 참고 예시 — 예시와 위 분류 기준이 충돌하면 기준이 우선]
+✅ 선정된 예시
 {good_examples}
 
-[제외 예시 ❌]
+❌ 제외된 예시
 {bad_examples}
-
-[중요] 기업에 적용되는 정책·법안은 정부 발 기사여도 항상 A 기준으로 포함
-[중요] 같은 사건을 다룬 기사가 남아있으면 가장 대표적인 1건만 선택
 """
 
 
-# ─────────────────────────────────────────────
-# 퓨샷 GPT-4o 최종 선별
-# - 화이트리스트(A~E) 기준 충족 기사만 선별
-# - 30건 강제 아님 — 기준 미달이면 그보다 적어도 됨
-# - 선별된 기사: 최종선택="V", 선정이유=GPT 한 줄 이유
-# - 탈락된 기사: 최종선택="",  선정이유=""
-# - 전체 행 유지 → Google Sheets에서 최종선택="V" 필터로 조회
-# ─────────────────────────────────────────────
-def _select_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
-    """배치 단위로 GPT-4o가 선별 → {원본인덱스: (이유, 확신도)} 반환 (선택된 것만).
-    확신도는 "상"/"중"/"하" 또는 빈 문자열(GPT가 형식을 안 지킨 경우 — 선별에는 영향 없음).
-    ⚠️ 한때 "제외된 것도 이유를 남기게" 확장했다가, 배치 전체(60건)에 대해 매번 한 줄씩
-    빠짐없이 쓰게 하니 GPT 출력이 길어지고 형식을 벗어나는 경우가 생겨 파싱이 0건으로
-    실패하고 폴백이 발동하는 사고가 실제로 발생했음 — 원래의 "선택된 것만" 방식으로
-    되돌림 (기존에 안정적으로 검증된 방식)."""
-    # 배치 내 번호는 1부터 재부여 (원본 인덱스와 분리)
-    # position(0-based) → 원본 인덱스 매핑 테이블
-    pos_to_idx = list(batch_df.index)
+def _parse_classification(item: dict):
+    """GPT JSON 항목 하나를 검증·정규화. 형식이 틀리면 None (해당 기사는 미선택 처리)."""
+    try:
+        s = str(item.get("s", "")).strip().upper()
+        t = str(item.get("t", "")).strip().upper()
+        f = str(item.get("f", "")).strip().upper()
+        score = int(item.get("score"))
+    except (TypeError, ValueError):
+        return None
+    if s not in SUBJECT_LABELS or t not in TOPIC_LABELS or f not in FORMAT_LABELS or not (1 <= score <= 5):
+        return None
+    private = item.get("p")
+    private = private is True or str(private).strip().lower() == "true"
+    reason = str(item.get("reason", "")).strip().replace("\n", " ")
+    return {"s": s, "t": t, "f": f, "p": private, "score": score, "reason": reason}
 
+
+def _classify_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
+    """배치 단위 분류 → {원본인덱스: 분류dict}. JSON 출력 모드만 사용 (자유 텍스트 줄 파싱은
+    형식 이탈로 0건 파싱 사고가 있었음). 응답에서 빠진 기사는 결과에 없음(=미선택)."""
+    pos_to_idx = list(batch_df.index)
     lines = []
     for pos, (_, row) in enumerate(batch_df.iterrows()):
-        headline = str(row.get("헤드라인", ""))[:80]
-        summary  = str(row.get("네이버요약", ""))[:250]
-        media    = str(row.get("매체명", ""))
+        headline = str(row.get("헤드라인", ""))[:90]
+        summary = str(row.get("네이버요약", ""))[:250]
+        media = str(row.get("매체명", ""))
         lines.append(f"{pos + 1}. [{media}] 제목: {headline}\n   요약: {summary}")
 
     user_prompt = (
-        "아래 기사 목록에서 포함 기준(A~E)에 해당하는 기사를 모두 선별하세요.\n"
-        "기준에 부합하면 건수 제한 없이 모두 선택하세요. 관련 기사를 놓치지 마세요.\n"
-        "명확히 무관한 기사(지자체·군·공공기관 개편, 광고성, 중소기업, 단순 행사·통계)만 제외하세요.\n"
-        "같은 사건을 다룬 기사가 여러 건이면 가장 대표적인 1건만 선택하세요.\n"
-        "판단 시 제목만 보지 말고 반드시 요약까지 함께 검토하세요.\n"
-        "확신도는 셋 중 하나로만 답하세요 — 상: 기준에 명백히 부합 / 중: 부합하지만 다소 애매 / 하: 경계선(판단이 갈릴 수 있음).\n\n"
+        f"아래 {len(pos_to_idx)}건을 빠짐없이 모두 분류하세요. 제목만 보지 말고 요약까지 함께 보세요.\n"
+        "reason에는 '주체가 누구이고 핵심이 무엇인지'를 한 줄로 구체적으로 쓰세요 "
+        "(\"인사 및 조직 변화와 관련됨\" 같은 일반론 금지).\n\n"
         + "\n".join(lines)
-        + "\n\n"
-        "출력 형식 (번호에 대괄호 붙이지 마세요. 관련 기사가 하나도 없을 때만 아무것도 출력하지 마세요):\n"
-        "번호: 8, 확신도: 상, 이유: 한 줄 이유\n"
-        "번호: 12, 확신도: 중, 이유: 한 줄 이유"
+        + "\n\n반드시 JSON으로만 출력:\n"
+        + '{"items": [{"n": 1, "s": "A", "t": "T3", "f": "F1", "p": false, "score": 4, "reason": "한 줄"}, ...]}'
     )
 
-    result = {}
     for attempt in range(2):
         try:
             response = _get_client().chat.completions.create(
                 model=SELECTION_GPT_MODEL,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    {"role": "user",   "content": user_prompt},
+                    {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.1,
-                timeout=45,
+                temperature=0,
+                response_format={"type": "json_object"},
+                timeout=120,
             )
-            reply = response.choices[0].message.content.strip()
-            # "번호:" 앞에서 잘라 항목 단위 청크로 나눈 뒤 번호/이유를 독립적으로 찾는다 —
-            # 한 줄 안에 번호+이유가 다 있어야 하는 엄격한 정규식은 GPT가 줄바꿈을 섞어
-            # 쓰면 전체가 파싱 실패하는 취약점이 있었음.
-            chunks = re.split(r'(?=번호\s*:)', reply)
-            for chunk in chunks:
-                m_num = re.search(r'번호\s*:\s*\[?\s*(\d+)\s*\]?', chunk)
-                if not m_num:
+            data = json.loads(response.choices[0].message.content.strip())
+            result = {}
+            for item in data.get("items", []):
+                try:
+                    pos = int(item.get("n")) - 1
+                except (TypeError, ValueError):
                     continue
-                pos = int(m_num.group(1)) - 1  # 배치 내 1-based 번호 → 0-based position
                 if not (0 <= pos < len(pos_to_idx)):
                     continue
-                m_reason = re.search(r'이유\s*:\s*(.+)', chunk, re.DOTALL)
-                reason = m_reason.group(1).strip().split("\n")[0].strip() if m_reason else ""
-                # 확신도는 부가 정보 — GPT가 형식을 안 지켜서 없더라도 선별 자체는 그대로 진행
-                # (기존 파싱이 형식 이탈로 통째로 실패했던 사고의 교훈: 필수 필드로 만들지 않는다)
-                m_conf = re.search(r'확신도\s*:\s*(상|중|하)', chunk)
-                confidence = m_conf.group(1) if m_conf else ""
-                result[pos_to_idx[pos]] = (reason, confidence)   # position → 원본 인덱스
+                parsed = _parse_classification(item)
+                if parsed:
+                    result[pos_to_idx[pos]] = parsed
+            missing = len(pos_to_idx) - len(result)
+            if missing:
+                log_info(f"  ℹ️ 분류 응답 누락/형식오류 {missing}건 (해당 기사는 미선택 처리)")
             return result
         except Exception as e:
             if attempt < 1:
-                log_info(f"  ⏳ 선별 재시도 ({type(e).__name__})")
+                log_info(f"  ⏳ 분류 재시도 ({type(e).__name__})")
                 time.sleep(2)
             else:
-                log_error(f"⚠️ GPT 선별 배치 실패: {e}")
-    return result
+                log_error(f"⚠️ GPT 분류 배치 실패: {e}")
+    return {}
+
+
+def _decide_selection(c: dict) -> str:
+    """분류 → "select" / "reserve"(하한 보충·대체 후보) / "exclude". 기준은 이 함수 하나에만 있다."""
+    if c["f"] != "F1" or c["t"] == "X":
+        return "exclude"
+    if c["s"] == "B":
+        if not c["p"]:
+            return "exclude"
+    elif c["s"] != "A":  # C(공공·지자체·군) / D(범위 밖 기업·개인)
+        return "exclude"
+    if c["score"] >= SELECT_MIN_SCORE:
+        return "select"
+    if c["score"] >= RESERVE_MIN_SCORE:
+        return "reserve"
+    return "exclude"
+
+
+def _exclude_key(c: dict) -> str:
+    if c["f"] != "F1":
+        return "형식(사설·인터뷰·행사)"
+    if c["t"] == "X":
+        return "HR핵심아님"
+    if c["s"] in ("C", "D"):
+        return "주체범위밖"
+    if c["s"] == "B" and not c["p"]:
+        return "민간적용아님"
+    return "관련도낮음"
+
+
+def _class_label(c: dict) -> str:
+    return f"{c['s']}/{c['t']}/{c['f']}/{c['score']}" + ("/민간적용" if c["s"] == "B" and c["p"] else "")
+
 
 
 # 의심 쌍 추출 임계값. 기존 1단계 TF-IDF(0.5)가 놓친 근접 중복까지 후보로 올리기 위해
 # 더 낮게 잡는다 — 여기서 넓게 건지고 실제 판정은 GPT가 쌍 단위로 하므로 과잉 제거 위험이 낮다.
 # 실측(같은 사건 3건 + 무관 2건): 같은 사건 0.26~0.44 vs 무관 0.009 — 25배 이상 벌어져 0.25면 안전.
 PAIR_SUSPECT_THRESHOLD = 0.25
-MAX_SUSPECT_PAIRS = 60  # 한 번의 판정 호출에 넣을 쌍 상한 (유사도 높은 순)
+MAX_SUSPECT_PAIRS = 100  # 한 번의 판정 호출에 넣을 쌍 상한 (유사도 높은 순) — 2026-11-12 60→100
+
+# 임베딩 기반 의심 쌍 (2026-11-12 추가): 같은 발표를 다룬 기사인데 제목 표현이 완전히 다른
+# 경우(예: "당정 은행지주CEO 연임요건 강화" / "금융지주 회장 연임 문턱 높인다" /
+# "은행지주 회장 장기집권 제동" / "찬성률 90%, 견제 효과 있나?" — 4건 모두 최종 잔존)를
+# char n-gram TF-IDF는 못 잡는다. 기사마다 의미상 가장 가까운 이웃 EMBED_NEIGHBORS개를
+# 의심 쌍으로 추가한다 — 판정은 어차피 GPT가 쌍 단위로 하므로 넓게 건져도 과잉 제거 위험이 낮다.
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL") or "text-embedding-3-small"
+EMBED_NEIGHBORS = 3
+EMBED_MIN_SIM = 0.45  # 이웃이라도 이보다 낮으면 무관한 기사로 보고 쌍에서 제외 (보수적 하한)
+
+
+def _embedding_suspect_pairs(texts: list) -> dict:
+    """{(i, j): 유사도} — i<j. 실패 시 빈 dict (TF-IDF 쌍만으로 계속 진행)."""
+    if len(texts) < 2:
+        return {}
+    try:
+        resp = _get_client().embeddings.create(model=EMBEDDING_MODEL, input=texts, timeout=60)
+        vecs = np.array([d.embedding for d in resp.data], dtype=float)
+        vecs /= np.linalg.norm(vecs, axis=1, keepdims=True) + 1e-12
+        sim = vecs @ vecs.T
+    except Exception as e:
+        log_error(f"⚠️ 임베딩 의심 쌍 추출 실패({type(e).__name__}: {e}) → TF-IDF 쌍만 사용")
+        return {}
+    pairs = {}
+    for i in range(len(texts)):
+        order = np.argsort(-sim[i])
+        picked = 0
+        for j in order:
+            if j == i:
+                continue
+            if sim[i][j] < EMBED_MIN_SIM or picked >= EMBED_NEIGHBORS:
+                break
+            a, b = (i, int(j)) if i < j else (int(j), i)
+            pairs[(a, b)] = max(pairs.get((a, b), 0.0), float(sim[i][j]))
+            picked += 1
+    return pairs
 
 
 def _find_suspect_pairs(df_selected: pd.DataFrame) -> list:
@@ -635,11 +746,22 @@ def _find_suspect_pairs(df_selected: pd.DataFrame) -> list:
         log_error(f"⚠️ 의심 쌍 추출 실패({e}) → 중복 재검증 생략")
         return []
 
-    pairs = []
+    pair_scores = {}
     for i in range(len(texts)):
         for j in range(i + 1, len(texts)):
             if sim[i][j] >= PAIR_SUSPECT_THRESHOLD:
-                pairs.append((i, j, float(sim[i][j])))
+                pair_scores[(i, j)] = float(sim[i][j])
+    tfidf_count = len(pair_scores)
+
+    # 임베딩 이웃 쌍 추가 (표현이 다른 같은 사건 대비). 정렬 점수는 두 방식 중 큰 값.
+    raw_texts = [f"{row.get('헤드라인', '')} {str(row.get('네이버요약', ''))[:200]}"
+                 for _, row in df_selected.iterrows()]
+    for key, v in _embedding_suspect_pairs(raw_texts).items():
+        pair_scores[key] = max(pair_scores.get(key, 0.0), v)
+    if len(pair_scores) > tfidf_count:
+        log_info(f"  🔎 의심 쌍: TF-IDF {tfidf_count}건 + 임베딩 추가 {len(pair_scores) - tfidf_count}건")
+
+    pairs = [(i, j, v) for (i, j), v in pair_scores.items()]
     pairs.sort(key=lambda p: p[2], reverse=True)
     if len(pairs) > MAX_SUSPECT_PAIRS:
         # 상한을 넘으면 유사도 높은 순으로 자른다 — 조용히 누락되지 않게 로그로 남김
@@ -676,7 +798,9 @@ def _judge_duplicate_pairs(df_selected: pd.DataFrame, pairs: list) -> set:
         "  예: '삼성 노조 파업' vs '삼성 공장 투자' = 별개\n"
         "- 같은 주제·업계 동향이지만 구체적 사건이 다르면 → 별개(false)\n"
         "  예: 'A사 정년연장 도입' vs 'B사 정년연장 검토' = 별개\n"
-        "- 후속 보도라도 같은 발표를 반복 전달하면 → 중복(true)\n\n"
+        "- 후속 보도라도 같은 발표를 반복 전달하면 → 중복(true)\n"
+        "- 같은 발표·사건에 대한 해설·분석·평가·반응 기사도 → 중복(true)\n"
+        "  예: '금융지주 회장 연임 요건 강화 발표' vs '연임 요건 강화, 견제 효과 있나' = 중복\n\n"
         + "\n".join(lines)
         + "\n\n"
         '반드시 JSON만 출력: {"results": [{"pair": 1, "same": true}, {"pair": 2, "same": false}, ...]}\n'
@@ -711,7 +835,7 @@ def _judge_duplicate_pairs(df_selected: pd.DataFrame, pairs: list) -> set:
     return set()
 
 
-def _dedup_selected(df_selected: pd.DataFrame) -> set:
+def _dedup_selected(df_selected: pd.DataFrame, protected_idx: set | None = None) -> set:
     """선별된 기사들에서 배치 경계를 넘는 같은 사건 중복을 정리 (2026-08-14 재설계).
 
     3단계로 나눠 각 단계가 잘하는 일만 시킨다:
@@ -721,7 +845,11 @@ def _dedup_selected(df_selected: pd.DataFrame) -> set:
          (기존에는 프롬프트로 '종합일간지 우선'을 부탁만 해서 보장이 안 됐음)
 
     반환: 최종 유지할 원본 인덱스 set (어느 단계가 실패해도 전체 유지 = 안전한 폴백)
+
+    protected_idx(2026-11-12): 웹앱 '추가 수집' 시 사람이 이미 골라둔 기사. 같은 사건 묶음에
+    보호 기사가 있으면 보호 기사를 대표로 남기고 새 기사만 제거한다 (보호 기사끼리는 제거 안 함).
     """
+    protected_idx = set(protected_idx or [])
     if len(df_selected) <= 1:
         return set(df_selected.index)
 
@@ -759,14 +887,15 @@ def _dedup_selected(df_selected: pd.DataFrame) -> set:
     for members in groups.values():
         if len(members) < 2:
             continue
-        # 대표 = 매체 우선순위 점수 최고 (동점이면 원래 순서가 앞선 것)
+        # 대표 = 보호 기사 우선 → 매체 우선순위 점수 최고 (동점이면 원래 순서가 앞선 것)
         best = max(members, key=lambda p: (
+            pos_to_idx[p] in protected_idx,
             MEDIA_PRIORITY_MAP.get(str(df_selected.iloc[p].get("매체명", "")), 0), -p
         ))
         kept_media = str(df_selected.iloc[best].get("매체명", ""))
         kept_head = str(df_selected.iloc[best].get("헤드라인", ""))[:40]
         for p in members:
-            if p != best:
+            if p != best and pos_to_idx[p] not in protected_idx:
                 remove_idx.add(pos_to_idx[p])
                 log_info(f"    ↳ 중복 제거: [{df_selected.iloc[p].get('매체명','')}] "
                          f"{str(df_selected.iloc[p].get('헤드라인',''))[:40]} "
@@ -782,69 +911,118 @@ def _dedup_selected(df_selected: pd.DataFrame) -> set:
     return keep_idx if keep_idx else set(df_selected.index)
 
 
-def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFrame:
+def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 40,
+                           min_selected: int | None = None) -> pd.DataFrame:
+    """후보 전체를 분류하고 규칙으로 선별. 반환 df의 컬럼:
+    최종선택(V) / 선정이유 / 확신도(상·중·하) / 분류(주체/주제/형식/관련도) / 관련도 / 보충후보(Y) / GPT추천.
+    min_selected: 하한 건수. 선택이 이보다 적으면 보충후보(관련도 3) 중 상위로 채운다."""
+    from utils.pipeline_config import MIN_SELECTED
+    if min_selected is None:
+        min_selected = MIN_SELECTED
     if df.empty:
         return df
 
-    system_prompt = _build_fewshot_prompt(today_headlines=df["헤드라인"].fillna("").astype(str).tolist())
     candidates = df.copy().reset_index(drop=True)
-    candidates["최종선택"] = ""
-    candidates["선정이유"] = ""
-    candidates["확신도"] = ""
+    for col in ["최종선택", "선정이유", "확신도", CLASS_COL, RESERVE_FLAG_COL]:
+        candidates[col] = ""
+    candidates[SCORE_COL] = 0
 
-    # 1차: 전체를 배치로 쪼개 선별 (전체 후보 빠짐없이 검토)
-    # all_selected: {원본인덱스: (이유, 확신도)} — 선택된 것만 (기존 검증된 방식)
-    all_selected = {}
-    for start in range(0, len(candidates), batch_size):
-        batch = candidates.iloc[start:start + batch_size]
-        picked = _select_batch(batch, system_prompt)
-        all_selected.update(picked)
+    # 0차: 오피니언(사설·칼럼·기고) 결정론적 사전 제외 — GPT 비용도 절감
+    opinion_mask = candidates.apply(
+        lambda r: is_opinion_article(r.get("헤드라인", ""), r.get("URL", "")), axis=1).astype(bool)
+    if opinion_mask.any():
+        candidates.loc[opinion_mask, CLASS_COL] = "사전제외:오피니언"
+        candidates.loc[opinion_mask, "선정이유"] = "사설·칼럼·기고 등 오피니언 (URL 섹션/말머리로 사전 제외)"
+        log_info(f"🧹 오피니언 사전 제외: {int(opinion_mask.sum())}건")
+    targets = candidates[~opinion_mask]
 
-    log_info(f"  배치 선별 완료: {len(all_selected)}건 선택 / 전체 {len(candidates)}건")
+    system_prompt = _build_fewshot_prompt(today_headlines=targets["헤드라인"].fillna("").astype(str).tolist())
 
-    # 2차: 배치 경계를 넘는 같은 사건 중복 정리 (카카오 6건 → 1건)
-    if len(all_selected) > 1:
-        sel_idx = list(all_selected.keys())
-        keep_idx = _dedup_selected(candidates.loc[sel_idx])
-        removed = len(sel_idx) - len(keep_idx)
-        if removed > 0:
-            log_info(f"  2차 중복 정리: {len(sel_idx)}건 → {len(keep_idx)}건 (중복 {removed}건 제거)")
-        all_selected = {idx: all_selected[idx] for idx in keep_idx if idx in all_selected}
+    # 1차: 배치 분류
+    classified = {}
+    for start in range(0, len(targets), batch_size):
+        classified.update(_classify_batch(targets.iloc[start:start + batch_size], system_prompt))
+    log_info(f"  배치 분류 완료: {len(classified)}건 / 대상 {len(targets)}건")
 
-    # 결과 마킹 (건수 제한 없이 관련된 기사 모두 V)
-    # 배치 경계를 넘는 같은 사건 중복은 각 배치에서 이미 1건만 선택됨
-    for idx, (reason, confidence) in all_selected.items():
-        if idx in candidates.index:
-            candidates.at[idx, "최종선택"] = "V"
-            candidates.at[idx, "선정이유"] = reason
-            candidates.at[idx, "확신도"] = confidence
-
-    selected_count = (candidates["최종선택"] == "V").sum()
-    if selected_count > 0:
-        log_info(f"✅ GPT 선별 완료: {selected_count}건 선택 / 전체 {len(candidates)}건 유지")
-        # 선정된 기사 제목 + 선정이유를 로그에 출력
-        log_info("📋 최종 선정 기사 목록:")
-        sel_df = candidates[candidates["최종선택"] == "V"]
-        for n, (_, row) in enumerate(sel_df.iterrows(), 1):
-            head = str(row.get("헤드라인", ""))[:50]
-            media = str(row.get("매체명", ""))
-            reason = str(row.get("선정이유", ""))
-            log_info(f"  {n}. [{media}] {head} | 사유: {reason}")
-        # GPT추천: 사람이 모바일 페이지에서 "최종선택"을 고치기 전의 원래 GPT 추천을 그대로
-        # 보존해두는 스냅샷 컬럼. step3_send.py가 나중에 "GPT 추천 vs 사람의 최종 결정"을
-        # 비교해 선별품질로그를 남길 때 기준값으로 쓴다.
+    if not classified and len(targets) > 0:
+        # 분류가 통째로 실패(API 장애 등)한 경우에만 폴백 — 빈 메일보다는 낫다
+        log_error("⚠️ GPT 분류 0건 → 폴백 실행 (매체 우선순위 상위 30건)")
+        score = candidates["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
+        top_idx = score[~opinion_mask].nlargest(30).index
+        candidates.loc[top_idx, "최종선택"] = "V"
+        candidates.loc[top_idx, "선정이유"] = "자동 선별 (폴백)"
         candidates["GPT추천"] = candidates["최종선택"]
-        return candidates.reset_index(drop=True)
+        return candidates
 
-    # 폴백: 한 건도 못 골랐을 때만 언론사 우선순위 상위 30건
-    log_error("⚠️ GPT 선별 0건 → 폴백 실행")
-    candidates["_score"] = candidates["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
-    top_idx = candidates.nlargest(30, "_score").index
-    candidates.loc[top_idx, "최종선택"] = "V"
-    candidates.loc[top_idx, "선정이유"] = "자동 선별 (폴백)"
-    candidates = candidates.drop(columns=["_score"])
+    # 2차: 규칙 적용
+    decisions = {"select": 0, "reserve": 0, "exclude": 0}
+    excl_reasons = {}
+    for idx, c in classified.items():
+        decision = _decide_selection(c)
+        decisions[decision] += 1
+        candidates.at[idx, CLASS_COL] = _class_label(c)
+        candidates.at[idx, SCORE_COL] = c["score"]
+        candidates.at[idx, "선정이유"] = c["reason"]
+        if decision == "select":
+            candidates.at[idx, "최종선택"] = "V"
+            candidates.at[idx, "확신도"] = "상" if c["score"] >= 5 else "중"
+        elif decision == "reserve":
+            candidates.at[idx, RESERVE_FLAG_COL] = "Y"
+        else:
+            key = _exclude_key(c)
+            excl_reasons[key] = excl_reasons.get(key, 0) + 1
+    log_info(f"  규칙 적용: 선택 {decisions['select']} / 보충후보 {decisions['reserve']} / 제외 {decisions['exclude']} "
+             f"(제외 사유: {', '.join(f'{k} {v}' for k, v in sorted(excl_reasons.items(), key=lambda x: -x[1]))})")
+
+    def _sel_mask():
+        return candidates["최종선택"] == "V"
+
+    def _fill_floor():
+        need = min_selected - int(_sel_mask().sum())
+        if need <= 0:
+            return 0
+        pool = candidates[(candidates[RESERVE_FLAG_COL] == "Y") & ~_sel_mask()].copy()
+        if pool.empty:
+            return 0
+        pool["_m"] = pool["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
+        pick = pool.sort_values([SCORE_COL, "_m"], ascending=False).index[:need]
+        candidates.loc[pick, "최종선택"] = "V"
+        candidates.loc[pick, "확신도"] = "하"
+        candidates.loc[pick, RESERVE_FLAG_COL] = ""
+        candidates.loc[pick, "선정이유"] = candidates.loc[pick, "선정이유"].astype(str) + " (하한 보충)"
+        return len(pick)
+
+    # 3차: 하한 보충 → 중복 정리 (중복 정리로 다시 하한 미달이면 한 번 더)
+    for _ in range(2):
+        added = _fill_floor()
+        if added:
+            log_info(f"  ⬆️ 하한 보충({min_selected}건 기준): 관련도 3 후보 {added}건 추가")
+        sel_idx = candidates.index[_sel_mask()].tolist()
+        removed = []
+        if len(sel_idx) > 1:
+            keep_idx = _dedup_selected(candidates.loc[sel_idx])
+            removed = [i for i in sel_idx if i not in keep_idx]
+            if removed:
+                candidates.loc[removed, "최종선택"] = ""
+                candidates.loc[removed, "확신도"] = ""
+                candidates.loc[removed, RESERVE_FLAG_COL] = ""  # 중복분은 대체 후보로도 쓰지 않음
+                candidates.loc[removed, "선정이유"] = (candidates.loc[removed, "선정이유"].astype(str)
+                                                     + " (같은 사건 중복 제거)")
+                log_info(f"  2차 중복 정리: {len(sel_idx)}건 → {len(keep_idx)}건 (중복 {len(removed)}건 제거)")
+        if not removed or int(_sel_mask().sum()) >= min_selected:
+            break
+
+    sel_df = candidates[_sel_mask()]
+    log_info(f"✅ GPT 선별 완료: {len(sel_df)}건 선택 / 전체 {len(candidates)}건 유지")
+    if len(sel_df):
+        topic_counts = sel_df[CLASS_COL].astype(str).str.split("/").str[1].value_counts().to_dict()
+        log_info(f"  주제 분포: {topic_counts}")
+        log_info("📋 최종 선정 기사 목록:")
+        for n, (_, row) in enumerate(sel_df.iterrows(), 1):
+            log_info(f"  {n}. [{row.get('매체명','')}] {str(row.get('헤드라인',''))[:50]} "
+                     f"| {row.get(CLASS_COL,'')} | {row.get('선정이유','')}")
+    # GPT추천: 사람이 웹앱에서 고치기 전의 원래 추천 스냅샷 (선별품질로그·퓨샷 bad 판정 기준)
     candidates["GPT추천"] = candidates["최종선택"]
-    log_info(f"✅ 폴백 선별 완료: 상위 30건 마킹")
     return candidates.reset_index(drop=True)
 
 
@@ -858,17 +1036,18 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 60) -> pd.DataFram
 # ─────────────────────────────────────────────
 DECISION_EXPLAIN_SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 HR 애널리스트입니다.
 다음 뉴스가 오늘 최종적으로 "선택"되었는지 "제외"되었는지가 각각 주어집니다. 아래 HR 뉴스
-선별 기준(A~E)을 참고해서, 그 최종 결정이 왜 타당한지 한 줄로 설명하세요.
+선별 기준을 참고해서, 그 최종 결정이 왜 타당한지 한 줄로 설명하세요.
 
-[포함 기준 A~E]
-A. 기업에 직접 적용되는 노동·고용 정책·법안 변화
-B. 금융사·보험사·금융지주·은행·증권의 인사·조직·제도 개편
-C. 재계 상위 10대 그룹의 인사·조직·보상·노사 변화
-D. 글로벌 테크기업의 조직·인재 전략 변화
-E. 산업 전반에 영향 주는 AI·보상·노사 트렌드 (특정 기업 무관)
+[선별 기준 (2026-11-12 개편)]
+범위: 10대 그룹(삼성·SK·현대차·LG·롯데·한화·GS·HD현대·신세계·CJ) / 민간 금융사 / 글로벌 빅테크,
+      또는 민간 기업에 직접 적용되는 정부·국회·법원의 법·판결·지침
+핵심 주제(기사의 중심이어야 함):
+  T1 노동법·판례·행정해석 / T2 인사제도(평가·보상·근무) / T3 임원인사·조직개편·지배구조 /
+  T4 노사·임단협·채용동향 / T5 AX·일하는 방식 변화
+제외: 범위 밖 기업, 공공기관·지자체·군, 사설·칼럼·인터뷰, 행사·홍보·모집, HR이 곁가지인 기사
 
-선택된 기사면 어떤 기준(A~E)에 해당하는지, 제외된 기사면 왜 A~E 어디에도 해당하지
-않는지(또는 공공기관/광고성/칼럼체 등)를 이유에 명시하세요.
+선택된 기사면 어떤 주제(T1~T5)에 해당하는지, 제외된 기사면 왜 범위·주제에 해당하지
+않는지(범위 밖 기업/공공기관/광고성/칼럼체 등)를 이유에 명시하세요.
 
 반드시 JSON으로만 출력 (다른 텍스트 없이): {"items": [{"number": 1, "reason": "한 줄 설명"}, ...]}
 """
@@ -945,10 +1124,14 @@ RANKING_SYSTEM_PROMPT = """당신은 삼성화재 HR Analytics Center의 HR 애�
 
 우선순위 판단 기준 (중요한 순):
 1. 삼성 그룹/금융계열사에 직접 영향을 주는 이슈
-2. 기업 전반에 적용되는 노동·고용 정책/법안의 실질적 변화
-3. 금융권·10대 그룹의 인사/조직/보상 관련 구체적 결정(발표·시행 확정)
-4. 산업 전반의 AI·인재 전략 트렌드 중 파급력이 큰 것
+2. 기업 전반에 적용되는 노동법·판결·행정해석의 실질적 변화
+3. 금융권·10대 그룹의 인사/조직/보상/노사 관련 구체적 결정(발표·시행 확정)
+4. 금융권·대기업의 AX·일하는 방식 변화 중 파급력이 큰 것
 단순 동향/전망성 기사보다 확정된 결정·시행 소식을 우선하세요.
+
+[균형] 순위 안에 아래 주제가 한쪽으로 쏠리지 않게 고루 담으세요 (해당 기사가 있을 때만):
+  노동법·판례 / 인사제도 / 임원인사·조직개편 / 노사·채용 / AX·일하는 방식
+  같은 주제의 비슷한 기사(예: 여러 회사의 임원인사 단신)가 순위를 독차지하지 않게 하세요.
 
 반드시 JSON으로만 출력 (다른 텍스트 없이): {{"ranking": [기사번호, 기사번호, ...]}}
 — 배열 순서가 곧 우선순위(첫 번째가 1순위). 최대 {top_n}건.

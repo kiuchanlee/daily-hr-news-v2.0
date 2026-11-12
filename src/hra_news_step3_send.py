@@ -32,7 +32,7 @@ from utils.email_utils import build_email_body, get_market_groups, send_html_ema
 from utils.feedback_archiver import (archive_daily_selection, update_fewshot_examples,
                                       log_selection_quality, archive_user_exclusions,
                                       update_keyword_approvals)
-from hra_news_step2 import get_naver_news_body, BODY_FETCH_WORKERS
+from hra_news_step2 import fetch_body_with_fallback, BODY_FETCH_WORKERS
 
 
 def build_smtp_config_from_env() -> dict:
@@ -102,7 +102,11 @@ def main():
             log_info(f"🔁 본문 재수집 시도: {len(retry_idx)}건 (Job1에서 실패/누락된 본문)")
             with ThreadPoolExecutor(max_workers=BODY_FETCH_WORKERS) as executor:
                 results = list(executor.map(
-                    lambda i: get_naver_news_body(str(df.at[i, "URL"]), retries=SELF_HEAL_RETRIES, timeout=SELF_HEAL_TIMEOUT),
+                    # 2026-11-12: 네이버 실패 시 언론사 원문 폴백 (원문URL 컬럼이 없는 구 시트는 네이버만)
+                    lambda i: fetch_body_with_fallback(
+                        str(df.at[i, "URL"]),
+                        str(df.at[i, "원문URL"]) if "원문URL" in df.columns else "",
+                        retries=SELF_HEAL_RETRIES, timeout=SELF_HEAL_TIMEOUT)[0],
                     retry_idx))
             recovered = 0
             for idx, body in zip(retry_idx, results):

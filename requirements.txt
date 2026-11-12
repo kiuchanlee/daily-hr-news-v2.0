@@ -11,6 +11,8 @@ openai
 # 웹 크롤링
 requests
 beautifulsoup4
+# 언론사 원문 페이지 범용 본문 추출 (네이버 본문 수집 실패 시 폴백, 2026-11-12)
+trafilatura
 
 # Google Sheets 업로드
 gspread
