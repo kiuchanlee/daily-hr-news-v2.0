@@ -865,7 +865,7 @@ function doGet(e) {
           const selected = Array.from(document.querySelectorAll('input[name=sel]:checked')).map(i => i.value);
           const total = document.querySelectorAll('input[name=sel]').length;
           const msg = '체크한 ' + selected.length + '건은 그대로 두고, 체크 안 한 ' + (total - selected.length) +
-            '건은 목록에서 빼고 새 기사로 채울까요?\n(수집을 다시 돌리므로 약 10분 걸립니다. 그동안 승인하지 마세요.)';
+            '건은 목록에서 빼고 새 기사로 채울까요? (수집을 다시 돌리므로 약 10분 걸립니다. 그동안 승인하지 마세요.)';
           if (!confirm(msg)) return;
           const exclusionReasons = collectExclusionReasons();
           document.getElementById('appendBtn').disabled = true;
