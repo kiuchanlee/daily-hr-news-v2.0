@@ -484,8 +484,8 @@ SCOPE_GROUPS_TEXT = "삼성·SK·현대차·LG·롯데·한화·GS·HD현대·�
 
 SUBJECT_LABELS = {
     "A": "범위 내 기업 (10대 그룹 계열사 / 민간 금융사: 은행·보험·증권·카드·금융지주·캐피탈 / 글로벌 빅테크)",
-    "B": "정부·국회·법원·노동위원회·노사단체·경제단체 (민간 기업에 적용되는 법·판결·지침·정책의 주체)",
-    "C": "공공기관·지자체·군·경찰·공기업·국책은행 자체의 일",
+    "B": "정부·국회·법원·노동위원회·노사단체·경제단체가 '민간 기업 전체'에 적용되는 법·판결·지침을 만들거나 바꾸는 경우만",
+    "C": "공공기관·지자체(시·도·군·구, 도지사·시장)·군·경찰·공기업·국책은행·농협·공무원 자체의 일 (정부 부처의 예산·사업·육성책 포함)",
     "D": "그 외 기업(중소·중견·10대 그룹 밖 대기업·해외 일반기업)·개인",
 }
 TOPIC_LABELS = {
@@ -519,6 +519,20 @@ SCORE_COL = "관련도"
 OPINION_SID_RE = re.compile(r"[?&]sid=110\b")
 OPINION_TITLE_RE = re.compile(
     r"^\s*[\[【<〈(]\s*(사설|칼럼|기고|시론|논단|데스크|기자수첩|오피니언|기자의 눈|특파원 칼럼|만물상|횡설수설|여적|천자칼럼|필동정담)")
+
+
+# 지자체·공공 가드 (2026-11-12 2차): gpt-4o-mini 운영 실행에서 "경기도청 노조", "서울시 국장 임명",
+# "정부·공공기관부터 호봉제"를 주체 B(정부)·민간적용 true·관련도 5로 분류해 선택된 사고가 있었다.
+# 주체가 B로 분류됐는데 제목에 지자체/공공 표지가 있으면 결정론적으로 C 취급(제외)한다.
+# A(범위 내 기업)로 분류된 기사에는 적용하지 않는다 — "삼성, 경기도 평택에 …" 같은 기업 기사 보호.
+PUBLIC_SECTOR_RE = re.compile(
+    r"(서울시|부산시|대구시|인천시|광주시|대전시|울산시|세종시|경기도|강원도|충북도|충남도|전북도|전남도|경북도|경남도|제주도"
+    r"|[가-힣]{1,4}(시청|도청|군청|구청)|도지사|군수|구청장|시의회|도의회|교육청|공무원|공공기관|지방정부|지자체|공기업"
+    r"|농협법|공무원법|경찰|소방|국방부|군\s)")
+
+
+def is_public_sector_headline(headline: str) -> bool:
+    return bool(PUBLIC_SECTOR_RE.search(str(headline or "")))
 
 
 def is_opinion_article(headline: str, url: str) -> bool:
@@ -566,6 +580,11 @@ def _build_fewshot_prompt(today_headlines: List[str] | None = None) -> str:
 
 [민간적용] 주체가 B(정부 등)일 때만 의미: 그 법·판결·정책이 민간 기업의 인사·노무에 '직접' 적용되면 true.
   공무원·군·공공기관 대상이거나, 정부 내부 예산·조직·인력 이야기면 false.
+  농협법·공무원법·특정 기관 설치법처럼 특정 기관에만 적용되는 법도 false. 정부의 산업 육성·지원 사업도 false.
+  주체가 B이면 주제는 T1(법·판결·지침)·T2(민간 인사제도에 적용되는 제도)·T3(금융사 지배구조 규제 등) 또는 X만 고르세요.
+
+[핵심여부 c] 기사의 '중심 내용'이 HR(인사·노무·조직·보상·노사·채용·일하는 방식)이면 true, 아니면 false.
+  reason에 "HR과 관련성이 낮다/곁가지"라고 쓸 기사라면 반드시 c=false, t=X로 하세요 (서로 모순 금지).
 
 [판단의 결을 보여주는 참고 예시 — 예시와 위 분류 기준이 충돌하면 기준이 우선]
 ✅ 선정된 예시
@@ -589,8 +608,13 @@ def _parse_classification(item: dict):
         return None
     private = item.get("p")
     private = private is True or str(private).strip().lower() == "true"
+    core = item.get("c")
+    if core is None:  # 필드 누락 시 보수적으로: 관련도 4 이상만 핵심으로 인정 (하한 보충 대상에서 빠짐)
+        core = score >= SELECT_MIN_SCORE
+    else:
+        core = core is True or str(core).strip().lower() == "true"
     reason = str(item.get("reason", "")).strip().replace("\n", " ")
-    return {"s": s, "t": t, "f": f, "p": private, "score": score, "reason": reason}
+    return {"s": s, "t": t, "f": f, "p": private, "c": core, "score": score, "reason": reason}
 
 
 def _classify_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
@@ -610,7 +634,7 @@ def _classify_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
         "(\"인사 및 조직 변화와 관련됨\" 같은 일반론 금지).\n\n"
         + "\n".join(lines)
         + "\n\n반드시 JSON으로만 출력:\n"
-        + '{"items": [{"n": 1, "s": "A", "t": "T3", "f": "F1", "p": false, "score": 4, "reason": "한 줄"}, ...]}'
+        + '{"items": [{"n": 1, "s": "A", "t": "T3", "f": "F1", "p": false, "c": true, "score": 4, "reason": "한 줄"}, ...]}'
     )
 
     for attempt in range(2):
@@ -650,12 +674,15 @@ def _classify_batch(batch_df: pd.DataFrame, system_prompt: str) -> dict:
     return {}
 
 
-def _decide_selection(c: dict) -> str:
+def _decide_selection(c: dict, headline: str = "") -> str:
     """분류 → "select" / "reserve"(하한 보충·대체 후보) / "exclude". 기준은 이 함수 하나에만 있다."""
-    if c["f"] != "F1" or c["t"] == "X":
+    if c["f"] != "F1" or c["t"] == "X" or not c.get("c", True):
         return "exclude"
     if c["s"] == "B":
-        if not c["p"]:
+        # 정부·법원 주체는 민간에 적용되는 법·판결(T1)·인사제도(T2)·지배구조(T3, 예: 금융지주 회장 연임 요건)만.
+        # 노사·채용(T4)·AX(T5)는 정부의 지원사업·육성책인 경우가 대부분이라 제외(11/12 '중기부 AI 스타트업 육성').
+        # 지자체·공공 표지가 제목에 있으면 제외.
+        if not c["p"] or c["t"] not in ("T1", "T2", "T3") or is_public_sector_headline(headline):
             return "exclude"
     elif c["s"] != "A":  # C(공공·지자체·군) / D(범위 밖 기업·개인)
         return "exclude"
@@ -666,20 +693,26 @@ def _decide_selection(c: dict) -> str:
     return "exclude"
 
 
-def _exclude_key(c: dict) -> str:
+def _exclude_key(c: dict, headline: str = "") -> str:
     if c["f"] != "F1":
         return "형식(사설·인터뷰·행사)"
-    if c["t"] == "X":
+    if c["t"] == "X" or not c.get("c", True):
         return "HR핵심아님"
     if c["s"] in ("C", "D"):
         return "주체범위밖"
-    if c["s"] == "B" and not c["p"]:
-        return "민간적용아님"
+    if c["s"] == "B":
+        if is_public_sector_headline(headline):
+            return "지자체·공공(제목 표지)"
+        if not c["p"]:
+            return "민간적용아님"
+        if c["t"] not in ("T1", "T2", "T3"):
+            return "정부주체·지원사업류"
     return "관련도낮음"
 
 
 def _class_label(c: dict) -> str:
-    return f"{c['s']}/{c['t']}/{c['f']}/{c['score']}" + ("/민간적용" if c["s"] == "B" and c["p"] else "")
+    return (f"{c['s']}/{c['t']}/{c['f']}/{c['score']}" + ("/민간적용" if c["s"] == "B" and c["p"] else "")
+            + ("" if c.get("c", True) else "/비핵심"))
 
 
 
@@ -958,7 +991,8 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 40,
     decisions = {"select": 0, "reserve": 0, "exclude": 0}
     excl_reasons = {}
     for idx, c in classified.items():
-        decision = _decide_selection(c)
+        headline = str(candidates.at[idx, "헤드라인"])
+        decision = _decide_selection(c, headline)
         decisions[decision] += 1
         candidates.at[idx, CLASS_COL] = _class_label(c)
         candidates.at[idx, SCORE_COL] = c["score"]
@@ -969,7 +1003,7 @@ def select_top30_with_gpt(df: pd.DataFrame, batch_size: int = 40,
         elif decision == "reserve":
             candidates.at[idx, RESERVE_FLAG_COL] = "Y"
         else:
-            key = _exclude_key(c)
+            key = _exclude_key(c, headline)
             excl_reasons[key] = excl_reasons.get(key, 0) + 1
     log_info(f"  규칙 적용: 선택 {decisions['select']} / 보충후보 {decisions['reserve']} / 제외 {decisions['exclude']} "
              f"(제외 사유: {', '.join(f'{k} {v}' for k, v in sorted(excl_reasons.items(), key=lambda x: -x[1]))})")

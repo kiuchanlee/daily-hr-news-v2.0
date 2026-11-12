@@ -194,7 +194,7 @@ def main():
         pool["_m"] = pool["매체명"].map(MEDIA_PRIORITY_MAP).fillna(0)
         pool["_s"] = pd.to_numeric(pool[SCORE_COL], errors="coerce").fillna(0)
         for rank, idx in enumerate(pool.sort_values(["_s", "_m"], ascending=False).index, 1):
-            df_final.at[idx, RESERVE_RANK_COL] = rank
+            df_final.at[idx, RESERVE_RANK_COL] = str(rank)  # pandas 3: 문자열 컬럼엔 문자열만
         log_info(f"🗃️ 대체 후보 {int(pool_mask.sum())}건 예비순위 부여 (본문 미수집 시 순서대로 교체)")
 
     # ── 6.9 우선순위 랭킹: "오늘의 핵심 Top 15" ──
