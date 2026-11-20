@@ -225,6 +225,19 @@ KEYWORD_CATEGORIES: dict[str, list[str]] = {
         "조기 인사", "임원 MBO", "AX 역량 평가", "임원 성과급", "성과급 격차", "영업이익 연동 성과급",
         "노노 갈등", "금융회사 지배구조 개선", "노동시장 이중구조", "근로감독 강화",
     ],
+    # 2026-11-19 보강 (사용자 승인): 대기업 연말 임원인사·조직개편 시즌 대응.
+    # HD현대는 선별 범위(gpt_utils.SCOPE_GROUPS_TEXT)에 있는데 수집 키워드가 0개였던 빈틈을 메우고,
+    # "○○그룹 인사"/"○○ 사장단 인사" 같은 그룹 단위 표현이 삼성에만 있던 것을 10대 그룹 전체로 확장.
+    # "사장 승진"/"CEO 교체" 등 일반 표현은 범위 밖 기업도 끌어오지만 분류(주체 D)에서 걸러지고,
+    # 성과가 없으면 자동 휴면된다.
+    "10대그룹-연말인사(2026-11)": [
+        "HD현대 임원인사", "HD현대 조직개편", "HD현대 사장단 인사", "HD현대 인사",
+        "SK그룹 인사", "SK 사장단 인사", "현대차그룹 인사", "현대차 사장단 인사", "LG그룹 인사", "LG 사장단 인사",
+        "한화그룹 인사", "한화 사장단 인사", "롯데그룹 인사", "롯데 사장단 인사", "GS그룹 인사", "신세계그룹 인사", "CJ그룹 인사",
+        "10대 그룹 인사", "10대그룹 임원인사", "그룹 연말 인사", "연말 임원인사", "2027 임원인사", "2027년 정기 임원인사",
+        "정기 사장단 인사", "임원 승진 인사", "부회장 승진", "사장 승진", "임원 감축", "임원 축소", "CEO 교체",
+        "신규 임원 선임", "조직개편 단행",
+    ],
 }
 
 # 폴백용 평평한 리스트 — step0.py가 Sheet '키워드' 탭이 비어있을 때 이걸 그대로 씀.
@@ -326,22 +339,28 @@ COLORS = {
     "font": "'Malgun Gothic','Apple SD Gothic Neo',sans-serif",
 }
 
-# 뉴스 정렬 카테고리 - 판별은 배열 순서대로 첫 매칭 사용, 정렬은 order 값 기준
-# (GAS와 동일한 규칙: 삼성 관련 금융사 기사가 "금융권"이 아니라 "삼성"으로 분류되도록
-#  삼성을 금융권보다 먼저 체크)
+# 뉴스 정렬 카테고리 — 카드 순서와 인트로(Summary) 서술 순서가 모두 이 순서를 따른다.
+# 2026-11-19 사용자 결정: 삼성 → 금융 → 대기업 → 정부 → 기타 (이전: 정부 → 금융 → 삼성 → 대기업).
+# 판별은 배열 순서대로 첫 매칭. 삼성 계열 금융사(삼성생명 등)는 "삼성"으로 간다.
+# ⚠️ gas/Trigger.gs의 NEWS_CATEGORIES_ / categorizeArticle_와 반드시 같이 바꿀 것(승인 화면 순서).
 NEWS_CATEGORIES = [
-    (re.compile(r"국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법"), 0),
-    (re.compile(r"삼성"), 2),
-    (re.compile(r"은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사"), 1),
-    (re.compile(r"현대차|현대그룹|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계"), 3),
+    (re.compile(r"삼성"), 0, "삼성"),
+    (re.compile(r"은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사|손보|생보|현대해상|메리츠|코리안리|한화생명|교보생명|신한|KB|하나금융|우리금융"), 1, "금융"),
+    (re.compile(r"현대차|현대그룹|HD현대|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계"), 2, "대기업"),
+    (re.compile(r"국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법"), 3, "정부"),
 ]
 NEWS_CATEGORY_FALLBACK_ORDER = 4
+NEWS_CATEGORY_FALLBACK_LABEL = "기타"
+NEWS_CATEGORY_LABELS = {order: label for _, order, label in NEWS_CATEGORIES}
+NEWS_CATEGORY_LABELS[NEWS_CATEGORY_FALLBACK_ORDER] = NEWS_CATEGORY_FALLBACK_LABEL
 
 
 def categorize_article(headline: str, reason: str) -> int:
-    """헤드라인+선정이유 텍스트로 카테고리를 판별 (CONFIG.NEWS_CATEGORIES 순서대로 첫 매칭)."""
-    text = f"{headline or ''} {reason or ''}"
-    for pattern, order in NEWS_CATEGORIES:
-        if pattern.search(text):
-            return order
+    """카테고리 order를 판별. 헤드라인을 먼저 보고, 헤드라인에서 아무것도 안 맞을 때만 선정이유를 본다
+    (2026-11-19 사용자 결정 — 정부를 맨 뒤로 보내면서, 선정이유 속 '금융사'·'삼성' 같은 단어 때문에
+    정부 기사가 앞 카테고리로 끌려가는 것을 막기 위함)."""
+    for text in (headline or "", reason or ""):
+        for pattern, order, _ in NEWS_CATEGORIES:
+            if pattern.search(text):
+                return order
     return NEWS_CATEGORY_FALLBACK_ORDER

@@ -20,7 +20,7 @@ from datetime import datetime
 from utils.logger import log_info, log_error
 from utils.pipeline_config import (
     SHEET_ID, SHEET_RAW, SHEET_MARKET, SHEET_HISTORY,
-    EMAIL_RECIPIENTS, ENABLE_CHARTS, TEST_MODE, categorize_article, now_kst,
+    EMAIL_RECIPIENTS, ENABLE_CHARTS, TEST_MODE, categorize_article, now_kst, NEWS_CATEGORY_LABELS,
 )
 from utils.google_sheet_utils import (
     read_sheet_as_dataframe, write_sheet_from_dataframe,
@@ -133,10 +133,12 @@ def main():
     selected_df["_order"] = selected_df.apply(
         lambda r: categorize_article(str(r.get("헤드라인", "")), str(r.get("선정이유", ""))), axis=1
     )
-    selected_df = selected_df.sort_values("_order")
+    # stable: 같은 카테고리 안에서는 시트 순서 유지 (승인 화면 정렬과 동일)
+    selected_df = selected_df.sort_values("_order", kind="stable")
 
     news_items = [
         {
+            "category": NEWS_CATEGORY_LABELS.get(row["_order"], "기타"),  # 인트로가 카드 순서를 따르게 하는 용도
             "headline": row.get("헤드라인", ""),
             "shortSummary": row.get("네이버요약", ""),
             "source": row.get("매체명", ""),
@@ -146,7 +148,7 @@ def main():
         }
         for _, row in selected_df.iterrows()
     ]
-    log_info(f"📋 발송 대상: {len(news_items)}건 (정치→금융권→삼성→타대기업 순 정렬)")
+    log_info(f"📋 발송 대상: {len(news_items)}건 (삼성→금융→대기업→정부→기타 순 정렬)")
 
     # ── 4. 인트로 문단 생성 ──
     daily_summary_paragraph = get_daily_summary_paragraph(news_items)

@@ -244,18 +244,21 @@ function formatDateCell_(v) {
 // src/utils/pipeline_config.py의 NEWS_CATEGORIES / categorize_article를 그대로 이식한 것.
 // 발송 메일의 기사 정렬 순서(Step3)와 승인 화면의 정렬 순서를 일치시키기 위함
 // (2026-10-21) — 저쪽 규칙이 바뀌면 여기도 같이 바꿔야 함.
+// 2026-11-19: 순서 삼성 → 금융 → 대기업 → 정부 → 기타, 헤드라인 우선 판별(안 맞으면 선정이유).
 const NEWS_CATEGORIES_ = [
-  { re: /국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법/, order: 0 },
-  { re: /삼성/, order: 2 },
-  { re: /은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사/, order: 1 },
-  { re: /현대차|현대그룹|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계/, order: 3 },
+  { re: /삼성/, order: 0 },
+  { re: /은행|보험|카드사|캐피탈|증권|금융지주|저축은행|핀테크|금융권|금융사|손보|생보|현대해상|메리츠|코리안리|한화생명|교보생명|신한|KB|하나금융|우리금융/, order: 1 },
+  { re: /현대차|현대그룹|HD현대|SK|LG|한화|롯데|포스코|GS|신세계|CJ|두산|효성|대기업|재계/, order: 2 },
+  { re: /국회|정부|여야|대통령|국무회의|총리|정책|법안|고용노동부|금융위원회|금융감독원|공정거래위원회|국세청|입법/, order: 3 },
 ];
 const NEWS_CATEGORY_FALLBACK_ORDER_ = 4;
 
 function categorizeArticle_(headline, reason) {
-  const text = String(headline || '') + ' ' + String(reason || '');
-  for (let i = 0; i < NEWS_CATEGORIES_.length; i++) {
-    if (NEWS_CATEGORIES_[i].re.test(text)) return NEWS_CATEGORIES_[i].order;
+  const texts = [String(headline || ''), String(reason || '')];
+  for (let t = 0; t < texts.length; t++) {
+    for (let i = 0; i < NEWS_CATEGORIES_.length; i++) {
+      if (NEWS_CATEGORIES_[i].re.test(texts[t])) return NEWS_CATEGORIES_[i].order;
+    }
   }
   return NEWS_CATEGORY_FALLBACK_ORDER_;
 }
@@ -303,8 +306,8 @@ function readCandidates_() {
     hasBody: col.body >= 0 ? (function (v) { v = String(v || '').trim(); return v !== '' && v.indexOf('❌') !== 0; })(row[col.body]) : true,
   })).filter(r => !r._hidden);
 
-  // 정렬: 선택된(V) 것 먼저. 그 안에서는 발송 메일과 동일한 순서(카테고리: 정치/정부 →
-  // 금융권 → 삼성 → 타대기업 → 기타)로 — 승인 화면에서 보고 고른 순서와 실제 메일에
+  // 정렬: 선택된(V) 것 먼저. 그 안에서는 발송 메일과 동일한 순서(카테고리: 삼성 →
+  // 금융 → 대기업 → 정부 → 기타, 2026-11-19 변경)로 — 승인 화면에서 보고 고른 순서와 실제 메일에
   // 실리는 순서가 달랐던 문제(2026-10-21 사용자 지적) 해결. 미선택 항목은 기존처럼
   // GPT 우선순위로 정렬해 검토 우선순위 힌트를 유지.
   const sorted = rows

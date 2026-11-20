@@ -128,7 +128,8 @@ def summarize_selected_articles(df, content_col="본문", selected_col="최종�
 DAILY_SUMMARY_PROMPT_TEMPLATE = """
 너는 사내 HR 뉴스레터의 오늘자 인트로를 작성하는 에디터야.
 
-아래는 오늘 발송되는 뉴스의 헤드라인과 3문단 요약이야 (■ 로 구분된 소제목 3개와 그 부연 설명):
+아래는 오늘 발송되는 뉴스 {total}건이야. 뉴스레터 본문에 실리는 카드 순서 그대로이고,
+카테고리별로 묶여 있어 (각 기사는 헤드라인 + ■ 로 구분된 3문단 요약):
 {list}
 
 이 뉴스들을 읽고, 뉴스레터 맨 위에 들어갈 인트로 문단을 작성해줘.
@@ -139,16 +140,12 @@ DAILY_SUMMARY_PROMPT_TEMPLATE = """
 - 판별법: 문장만 읽고 "그래서 무슨 내용인데?"라는 의문이 들면 잘못된 것.
 - 3문단 요약 안의 구체적 사실(수치, 기관명, 반응)을 적극 활용해 인트로를 더 정보성 있게 만들 것
 
-[전체 구조 - 짧지만 정보는 충분히]
-- 전체 3~4문장으로 구성 (최소 3문장 이상 필수)
-- 1순위(노동법·고용정책) 1~2개 + 2순위(보험·금융업계) 1개는 반드시 실제 내용으로 각각 별도 문장에 담을 것
-- 마지막 문장: 그 외 나머지 소식만 "OOO, OOO 등을 포함한 총 N건의 HR 소식을 전해드립니다" 형태로 처리
-- 전체 100~180자 내외
-
-[우선순위 원칙 - 명확한 기준]
-1순위: 노동법·고용정책 변화 (근로시간, 최저임금, 정년, 지역화폐 지급 등 제도·법안)
-2순위: 보험·금융업계 직접 관련 이슈 (금융위·금감원·한은 등 정책 및 금융사 동향)
-그 외 대기업 동향, 해외 기업 소식 등만 마지막 문장에서 건수로 처리
+[전체 구조 - 순서가 가장 중요]
+- 위에 주어진 카테고리 순서({order})를 절대 바꾸지 말고, 그 순서대로 카테고리당 정확히 1문장씩 쓸 것
+- 각 카테고리 문장에는 그 카테고리의 대표 기사 1~2건의 실제 내용을 담을 것 (기사가 여러 건이면 앞 번호 기사를 우선)
+- 다른 카테고리의 기사를 끌어와 섞지 말 것
+- 마지막 문장: "총 {total}건의 HR 소식을 전해드립니다" 형태로 마무리
+- 전체 150~250자 내외
 
 [문장 규칙]
 - 모든 문장은 '~습니다' 또는 '~입니다'체로 끝낼 것
@@ -167,11 +164,21 @@ def get_daily_summary_paragraph(news_items: list) -> str | None:
     if not news_items:
         return None
 
-    lines = []
+    # news_items는 이미 카드 순서(삼성→금융→대기업→정부→기타)로 정렬되어 들어온다.
+    # 카테고리별로 묶어 번호(=카드 번호)와 함께 넘겨, 인트로가 같은 순서로 서술하게 한다.
+    groups: list[tuple[str, list[str]]] = []
     for i, item in enumerate(news_items, 1):
+        cat = item.get("category") or "기타"
         body = item.get("summary") or item.get("shortSummary") or ""
-        lines.append(f"{i}. {item['headline']}\n{body}")
-    prompt = DAILY_SUMMARY_PROMPT_TEMPLATE.format(list="\n\n".join(lines))
+        if not groups or groups[-1][0] != cat:
+            groups.append((cat, []))
+        groups[-1][1].append(f"{i}. {item['headline']}\n{body}")
+    blocks = [f"[{cat}]\n" + "\n\n".join(arts) for cat, arts in groups]
+    prompt = DAILY_SUMMARY_PROMPT_TEMPLATE.format(
+        list="\n\n".join(blocks),
+        order=" → ".join(cat for cat, _ in groups),
+        total=len(news_items),
+    )
 
     try:
         response = get_client().chat.completions.create(
