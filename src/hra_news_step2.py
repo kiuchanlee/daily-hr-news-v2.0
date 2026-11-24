@@ -178,8 +178,11 @@ def _merge_with_existing_sheet(sheet_id: str, new_df: pd.DataFrame) -> pd.DataFr
     """추가 수집 모드: 현재 시트의 체크된 기사(유지) + 체크 안 된 기사(숨김=Y) + 새 기사를 합친다.
     체크 안 된 기사를 지우지 않고 숨기는 이유: Job2의 퓨샷 bad 예시·사용자제외 기록이 시트의
     '추천됐지만 미선택' 행에서 나오므로, 지우면 사람이 뺀 판단이 학습에서 사라진다.
-    우선순위(Top 15)는 유지+신규 전체에 대해 다시 매긴다."""
+    우선순위(Top 15)는 유지+신규 전체에 대해 다시 매긴다.
+    2026-11-24: 신규 기사는 체크 해제(최종선택 빈칸)로 올린다 — 전부 V로 올리면 웹앱이 전체선택처럼 보여
+    사람이 고른 기사와 구별되지 않았음(사용자 지적). 순위는 체크를 풀기 전에 매긴다(rank_top_priorities가 V만 보므로)."""
     existing = read_sheet_as_dataframe(sheet_id, SHEET_RAW)
+    new_count = 0
     if existing is None or existing.empty:
         merged = new_df.copy()
     else:
@@ -192,13 +195,17 @@ def _merge_with_existing_sheet(sheet_id: str, new_df: pd.DataFrame) -> pd.DataFr
         new_df = new_df.copy()
         new_df[HIDDEN_COL] = ""
         merged = pd.concat([existing[sel], new_df, existing[~sel]], ignore_index=True, sort=False)
-        log_info(f"➕ 추가 수집 병합: 유지 {int(sel.sum())}건 + 신규 {len(new_df)}건 "
+        new_count = len(new_df)
+        log_info(f"➕ 추가 수집 병합: 유지 {int(sel.sum())}건 + 신규 {new_count}건(체크 해제로 추가) "
                  f"(체크 해제 {int((~sel).sum())}건은 웹앱에서 숨김, 학습용으로 시트엔 보존)")
     merged = merged.fillna("")
     try:
         merged = rank_top_priorities(merged, top_n=15)
     except Exception as e:
         log_error(f"⚠️ 추가 수집 후 우선순위 재랭킹 실패 (무시): {e}")
+    if new_count:
+        n_kept = int(sel.sum())
+        merged.loc[n_kept:n_kept + new_count - 1, "최종선택"] = ""  # concat 순서: 유지 → 신규 → 숨김
     return merged
 
 def main():
