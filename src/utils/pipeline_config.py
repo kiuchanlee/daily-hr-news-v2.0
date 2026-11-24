@@ -293,8 +293,9 @@ TEST_MODE = os.getenv("TEST_MODE", "").lower() == "true"
 EMAIL_RECIPIENTS = os.getenv("EMAIL_RECIPIENTS", "")  # 쉼표로 구분된 문자열
 EMAIL_WIDTH = 640
 
-# 요약/인트로 문단 생성에 쓰는 모델. GAS에서 이미 쓰고 있던 값과 동일하게 유지.
-SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL", "gpt-5.4-mini")
+# 요약/인트로 문단 생성에 쓰는 모델. 2026-11-24 mini → 상위 모델로 상향(사용자 결정: 요약이 약하고 어색함).
+# 하루 10~25건 + 인트로 1건이라 비용 영향이 작음. Actions vars.SUMMARY_GPT_MODEL로 바꿀 수 있음(빈 값이면 기본값).
+SUMMARY_GPT_MODEL = os.getenv("SUMMARY_GPT_MODEL") or "gpt-5.4"
 
 # 기사 분류·선별(gpt_utils._classify_batch)에 쓰는 모델. 하루 전체 후보(~200~400건)를 40건씩 배치로
 # 나눠 처리하다 보니 요약보다 호출 비용이 훨씬 큰 지점 — 분류형 태스크라 퓨샷 예시가 이미

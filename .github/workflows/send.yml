@@ -69,6 +69,7 @@ jobs:
           echo "SMTP_SENDER=${{ secrets.SMTP_SENDER }}" >> "$GITHUB_ENV"
           # A/B 실험 태깅용 — 선별품질로그의 "실험설정" 컬럼이 발송 시점에 이 값을 기록
           echo "SELECTION_GPT_MODEL=${{ vars.SELECTION_GPT_MODEL }}" >> "$GITHUB_ENV"
+          echo "SUMMARY_GPT_MODEL=${{ vars.SUMMARY_GPT_MODEL }}" >> "$GITHUB_ENV"
           echo "FEWSHOT_EXAMPLES_CAP=${{ vars.FEWSHOT_EXAMPLES_CAP }}" >> "$GITHUB_ENV"
 
       - name: 테스트 모드 환경변수 설정 (test_mode 체크 시에만)
